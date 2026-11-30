@@ -36,19 +36,24 @@ age_bin() {
   [[ "$("$OCI_AGE" --version)" == "$AGE_VERSION" ]] || fail 'Unexpected age version.'
 }
 
+# install [--with-keygen]: the keygen companion is only for the helper tests.
 install_age() {
   [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'The plan tools target the Linux amd64 runner.'
-  local dir
+  local dir members=(age/age)
+  [[ "${1:-}" == --with-keygen ]] && members+=(age/age-keygen)
   dir=$(mktemp -d "$RUNNER_TEMP/oci-plan-tools.XXXXXXXX")
   curl -q --fail --silent --show-error --location --proto '=https' --retry 3 \
     "https://github.com/FiloSottile/age/releases/download/$AGE_VERSION/age-$AGE_VERSION-linux-amd64.tar.gz" \
     --output "$dir/age.tar.gz"
   echo "$AGE_SHA256  $dir/age.tar.gz" | sha256sum --check --status || fail 'age checksum mismatch.'
-  tar -xzf "$dir/age.tar.gz" -C "$dir" --no-same-owner --strip-components=1 age/age
+  tar -xzf "$dir/age.tar.gz" -C "$dir" --no-same-owner --strip-components=1 "${members[@]}"
   rm -f -- "$dir/age.tar.gz"
   chmod 0755 "$dir" "$dir/age"
   OCI_AGE="$dir/age" age_bin
   echo "OCI_AGE=$dir/age" >> "${GITHUB_ENV:?}"
+  if [[ -e "$dir/age-keygen" ]]; then
+    echo "OCI_AGE_KEYGEN=$dir/age-keygen" >> "$GITHUB_ENV"
+  fi
 }
 
 write_recipients() {
@@ -70,6 +75,8 @@ seal() {
   age_bin
   [[ -s "$OCI_SESSION_DIR/text.log" && -s "$OCI_SESSION_DIR/plan" ]] || fail 'No rendered plan to seal.'
   [[ "${LOCK_FILE:-}" == /* && -f "$LOCK_FILE" ]] || fail 'LOCK_FILE must name the planned lock file.'
+  [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]{0,18}$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]{0,4}$ ]] \
+    || fail 'Invalid run identity.'
   bundle="$OCI_SESSION_DIR/bundle"
   mkdir "$bundle"
   cp -- "$OCI_SESSION_DIR/text.log" "$bundle/plan.txt"
@@ -92,7 +99,7 @@ seal() {
     --arg changes "${PLAN_CHANGES:-}" '
     {schema: "oci-plan-bundle/v1", kind: $kind, repository: $repository,
      source_sha: $source_sha, terraform: $terraform, lock_sha256: $lock_sha256,
-     run_id: ($run_id | tonumber), run_attempt: ($run_attempt | tonumber),
+     run_id: $run_id, run_attempt: $run_attempt,
      created_at: ($created | tonumber), changes: ($changes == "true")}
     + (if $kind == "production" then
          {plan_sha256: $plan_sha256, expires_at: ($expires | tonumber),
@@ -145,6 +152,8 @@ open_plan() {
   [[ "sha256:$(sha256 "$input")" == "$EXPECTED_DIGEST" ]] || fail 'The encrypted plan does not match the reviewed digest.'
   [[ "${OCI_PLAN_IDENTITY:-}" =~ ^AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}$ ]] || fail 'OCI_PLAN_IDENTITY is not configured.'
   [[ "${LOCK_FILE:-}" == /* && -f "$LOCK_FILE" ]] || fail 'LOCK_FILE must name the lock file to apply with.'
+  [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]{0,18}$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]{0,4}$ ]] \
+    || fail 'Invalid run identity.'
   dir=$(mktemp -d "$RUNNER_TEMP/oci-plan.XXXXXXXX")
   echo "OCI_PLAN_DIR=$dir" >> "${GITHUB_ENV:?}"
   printf '%s\n' "$OCI_PLAN_IDENTITY" > "$dir/identity"
@@ -160,9 +169,11 @@ open_plan() {
   now=$(date -u +%s)
   jq -e --arg repository "$GITHUB_REPOSITORY" --arg source_sha "$SOURCE_SHA" \
     --arg terraform "$TF_VERSION" --arg lock "$(sha256 "$LOCK_FILE")" \
-    --arg plan "$(sha256 "$dir/plan")" --argjson run_id "$GITHUB_RUN_ID" --argjson now "$now" '
+    --arg plan "$(sha256 "$dir/plan")" --arg run_id "$GITHUB_RUN_ID" \
+    --arg run_attempt "$GITHUB_RUN_ATTEMPT" --argjson now "$now" '
     .schema == "oci-plan-bundle/v1" and .kind == "production" and .changes == true
-    and .repository == $repository and .source_sha == $source_sha and .run_id == $run_id
+    and .repository == $repository and .source_sha == $source_sha
+    and .run_id == $run_id and .run_attempt == $run_attempt
     and .terraform == $terraform and .lock_sha256 == $lock and .plan_sha256 == $plan
     and (.expires_at | type == "number") and .expires_at > $now
     and (.state.lineage | type == "string") and (.state.serial | type == "number")' \
@@ -171,6 +182,14 @@ open_plan() {
   printf 'lineage=%s\nserial=%s\n' "$(jq -r .state.lineage "$dir/metadata.json")" \
     "$(jq -r .state.serial "$dir/metadata.json")" >> "${GITHUB_OUTPUT:?}"
   echo 'Reviewed production plan verified.'
+}
+
+# check-expiry: the opened plan is still valid, immediately before apply.
+check_expiry() {
+  validate_plan_dir
+  jq -e --argjson now "$(date -u +%s)" '.expires_at > $now' "$OCI_PLAN_DIR/metadata.json" >/dev/null \
+    || fail 'The reviewed plan expired; start a new deployment.'
+  [[ -f "$OCI_PLAN_DIR/plan" && ! -L "$OCI_PLAN_DIR/plan" ]] || fail 'The reviewed plan is missing.'
 }
 
 # check-state <state.json> <lineage> <serial>: the plan's prior state is current.
@@ -192,10 +211,11 @@ state_meta() {
 
 [[ -n "${RUNNER_TEMP:-}" && -d "$RUNNER_TEMP" ]] || fail 'RUNNER_TEMP is required.'
 case "${1:-}" in
-  install) install_age ;;
+  install) install_age "${2:-}" ;;
   seal) seal "${2:-}" ;;
   open) open_plan "${2:-}" ;;
   check-state) check_state "${2:-}" "${3:-}" "${4:-}" ;;
+  check-expiry) check_expiry ;;
   state-meta) state_meta "${2:-}" ;;
   cleanup)
     if [[ -n "${OCI_PLAN_DIR:-}" ]]; then
@@ -205,7 +225,7 @@ case "${1:-}" in
     echo 'Private plan files removed.'
     ;;
   *)
-    echo 'Usage: oci-plan-bundle.sh install | seal review|production | open <plan.age> | check-state <state> <lineage> <serial> | state-meta <state> | cleanup' >&2
+    echo 'Usage: oci-plan-bundle.sh install [--with-keygen] | seal review|production | open <plan.age> | check-expiry | check-state <state> <lineage> <serial> | state-meta <state> | cleanup' >&2
     exit 1
     ;;
 esac
