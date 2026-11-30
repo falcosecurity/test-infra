@@ -49,10 +49,8 @@ jobs:
           persist-credentials: false
       - name: Lint the OCI helpers
         run: |
-          shellcheck tools/ci/oci-plan-bundle.sh tools/ci/oci-session.sh \
+          shellcheck tools/ci/oci-session.sh \
             tools/ci/preflight-terraform-oci.sh tools/ci/validate-terraform-oci.sh
-      - name: Install the pinned age tools for the tests
-        run: bash tools/ci/oci-plan-bundle.sh install --with-keygen
       - name: Test the OCI helpers against a fake API
         env:
           OCI_HELPER_TESTS_REQUIRED: 'true'

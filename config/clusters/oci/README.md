@@ -32,46 +32,35 @@ instead of re-running.
    an approver dispatches `operation=plan` with the PR number and the exact
    head SHA. Only open same-repository PRs to master are planned; promote a
    reviewed fork change to an upstream branch and open a new PR. The plan job
-   waits for the `oci-terraform-plan` approval, encrypts its output, and the
-   receipt job comments the run and the encrypted plan digest.
+   waits for the `oci-terraform-plan` approval. Plan output never leaves the
+   job: only a value-free summary is published, listing changed resources
+   with their instance keys redacted, the action and the instance counts. The
+   receipt job comments that summary and its digest.
 2. **Admission.** An OWNERS approver other than the author and the dispatcher
-   downloads the encrypted artifact, checks its digest, decrypts and inspects
-   the plan, then approves the run's `oci-plan-admission` deployment and
-   re-runs the PR's `oci-plan-admission` check. The check compares the PR merge
-   tree with master: a platform change needs the newest plan request of the
-   current head to be such an approved run of the current head, base and merge
-   tree; a privileged workflow, helper, gate or ownership change needs the
-   newest `operation=approve` or plan request to be approved; a bootstrap
-   change stays held. A new head or master change needs a new request.
-   The check decides when it runs: a newer request, an expired receipt (seven
-   days) or a missing identity refuses the next evaluation, but does not
-   re-run the check on its own. To stop a merge, or before replacing an
-   admitted plan, a maintainer submits a blocking **Request changes** review
-   and confirms the PR reports the block; they approve again only after a
-   fresh admission. A Prow `/hold` only keeps the PR out of the Tide queue.
+   reviews the change and the summary, then approves the run's
+   `oci-plan-admission` deployment and re-runs the PR's `oci-plan-admission`
+   check. The check compares the PR merge tree with master: a platform change
+   needs the newest plan request of the current head to be such an approved
+   run of the current head, base and merge tree; a privileged workflow,
+   helper, gate or ownership change needs the newest `operation=approve` or
+   plan request to be approved; a bootstrap change stays held. A new head or
+   master change needs a new request. The check decides when it runs: a newer
+   request, an expired summary (seven days) or a missing identity refuses the
+   next evaluation, but does not re-run the check on its own. To stop a merge,
+   or before replacing an admitted plan, a maintainer submits a blocking
+   **Request changes** review and confirms the PR reports the block; they
+   approve again only after a fresh admission. A Prow `/hold` only keeps the
+   PR out of the Tide queue.
 3. **Deployment.** A master push, or `operation=deploy` on master, plans that
    exact revision with the plan identity after the `oci-terraform-plan`
-   approval. If it has changes, the apply job waits for an independent
-   `oci-terraform-apply` approval of that encrypted plan: its digest, source
-   revision, lock, Terraform version and state lineage/serial are in the job
-   summary. It applies only that saved plan, within 24 hours, and refuses a
-   changed master, state, toolchain or lock.
-
-Check and read an encrypted plan locally:
-
-```sh
-sha256sum plan.age   # compare with the receipt or the job summary
-age --decrypt --identity ~/.config/falco-oci-plan.key --output plan.tar plan.age
-tar -xOf plan.tar plan.txt | less
-```
+   approval and shows the value-free summary in the job summary. If it has
+   changes, the apply job waits for an independent `oci-terraform-apply`
+   approval of that summary, then re-plans with the apply identity, refuses
+   unless the fresh summary is identical, rechecks master and applies its own
+   plan. No plan is carried between jobs.
 
 Administrative prerequisites, checked by the workflow before every
-authentication and before apply:
-
-- `oci-terraform-plan`, `oci-plan-admission` and `oci-terraform-apply` have
-  `test-infra-maintainers` as their only required reviewer, prevent
-  self-review, disallow administrator bypass and deploy only from the
-  `master` branch rule.
-- The `OCI_PLAN_RECIPIENTS` variable of `oci-terraform-plan` lists the age
-  recipients of the plan reviewers and of the apply key.
-- The `OCI_PLAN_IDENTITY` secret of `oci-terraform-apply` holds the apply key.
+authentication and before apply: `oci-terraform-plan`, `oci-plan-admission`
+and `oci-terraform-apply` have `test-infra-maintainers` as their only required
+reviewer, prevent self-review, disallow administrator bypass and deploy only
+from the `master` branch rule.

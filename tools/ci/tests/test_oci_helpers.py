@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline tests for the OCI shell helpers with a fake GitHub API.
 
-The bundle tests need the pinned age tools (OCI_AGE and OCI_AGE_KEYGEN, as
-installed by `oci-plan-bundle.sh install --with-keygen`) and jq. Locally they
-are skipped when absent; with OCI_HELPER_TESTS_REQUIRED set (CI) a missing
-tool is a failure.
+The preflight tests need jq. Locally they are skipped when it is absent; with
+OCI_HELPER_TESTS_REQUIRED set (CI) a missing tool is a failure.
 """
 
 import http.server
@@ -12,10 +10,8 @@ import json
 import os
 import shutil
 import subprocess
-import tarfile
 import tempfile
 import threading
-import time
 import unittest
 
 import test_oci_plan as fake
@@ -23,10 +19,7 @@ import test_oci_plan as fake
 CI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 SESSION = os.path.join(CI, "oci-session.sh")
 PREFLIGHT = os.path.join(CI, "preflight-terraform-oci.sh")
-BUNDLE = os.path.join(CI, "oci-plan-bundle.sh")
 WORKFLOW_REF = "falcosecurity/test-infra/.github/workflows/terraform-oci.yml@refs/heads/master"
-AGE = os.environ.get("OCI_AGE") or shutil.which("age")
-KEYGEN = os.environ.get("OCI_AGE_KEYGEN") or shutil.which("age-keygen")
 HAVE_JQ = shutil.which("jq") is not None
 REQUIRED = os.environ.get("OCI_HELPER_TESTS_REQUIRED") == "true"
 
@@ -222,182 +215,6 @@ class PreflightTest(unittest.TestCase):
         code, out = self.preflight(GITHUB_EVENT_NAME="push", STATE_BACKEND=None)
         self.assertEqual(code, 1)
         self.assertIn("STATE_BACKEND", out)
-
-
-@requires(HAVE_JQ and AGE and KEYGEN, "jq, age and age-keygen are required")
-class BundleTest(unittest.TestCase):
-    def setUp(self):
-        self.tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, self.tmp)
-        self.runner = os.path.join(self.tmp, "runner")
-        os.mkdir(self.runner)
-        self.session = tempfile.mkdtemp(prefix="oci-session.", dir=self.runner)
-        os.rename(self.session, os.path.join(self.runner, "oci-session.abcd1234"))
-        self.session = os.path.join(self.runner, "oci-session.abcd1234")
-        with open(os.path.join(self.session, "plan"), "wb") as handle:
-            handle.write(b"binary saved plan")
-        with open(os.path.join(self.session, "text.log"), "w") as handle:
-            handle.write("PRIVATE-SENTINEL plan text\n")
-        self.lock = os.path.join(self.tmp, "lock.hcl")
-        with open(self.lock, "w") as handle:
-            handle.write("provider lock\n")
-        keygen = KEYGEN
-        self.keys = {}
-        for name in ("apply", "reviewer", "other"):
-            key = subprocess.run([keygen], capture_output=True, text=True, check=True).stdout
-            secret = next(l for l in key.splitlines() if l.startswith("AGE-SECRET-KEY-"))
-            public = next(l.split(": ")[1] for l in key.splitlines() if l.startswith("# public key: "))
-            self.keys[name] = (secret, public)
-        self.env = {
-            "PATH": os.environ["PATH"], "RUNNER_TEMP": self.runner, "OCI_AGE": AGE,
-            "OCI_SESSION_DIR": self.session, "GITHUB_REPOSITORY": "falcosecurity/test-infra",
-            "GITHUB_RUN_ID": "35240681035", "GITHUB_RUN_ATTEMPT": "1",
-            "GITHUB_OUTPUT": os.path.join(self.tmp, "output"),
-            "GITHUB_STEP_SUMMARY": os.path.join(self.tmp, "summary"),
-            "GITHUB_ENV": os.path.join(self.tmp, "env"),
-            "OCI_PLAN_RECIPIENTS": f"{self.keys['apply'][1]}\n{self.keys['reviewer'][1]}",
-            "LOCK_FILE": self.lock, "SOURCE_SHA": fake.MASTER, "TF_VERSION": "1.15.6",
-            "STATE_LINEAGE": "0f0e0d0c-0b0a-0908-0706-050403020100", "STATE_SERIAL": "42",
-            "PLAN_CHANGES": "true",
-        }
-
-    def bundle(self, *args, **overrides):
-        env = dict(self.env, **overrides)
-        return run(BUNDLE, list(args), {k: v for k, v in env.items() if v is not None})
-
-    def outputs(self):
-        with open(self.env["GITHUB_OUTPUT"]) as handle:
-            return dict(line.strip().split("=", 1) for line in handle if "=" in line)
-
-    def seal(self):
-        code, out = self.bundle("seal", "production")
-        self.assertEqual(code, 0, out)
-        outputs = self.outputs()
-        os.remove(self.env["GITHUB_OUTPUT"])
-        return outputs["path"], outputs["digest"]
-
-    def open(self, path, digest, **overrides):
-        open(self.env["GITHUB_ENV"], "w").close()
-        env = dict({"OCI_PLAN_IDENTITY": self.keys["apply"][0], "EXPECTED_DIGEST": digest}, **overrides)
-        return self.bundle("open", path, **env)
-
-    def test_round_trip_and_privacy(self):
-        path, digest = self.seal()
-        with open(path, "rb") as handle:
-            self.assertNotIn(b"PRIVATE-SENTINEL", handle.read())
-        with open(self.env["GITHUB_STEP_SUMMARY"]) as handle:
-            summary = handle.read()
-        self.assertNotIn("PRIVATE-SENTINEL", summary)
-        self.assertIn(digest, summary)
-        self.assertFalse(os.path.exists(os.path.join(self.session, "bundle.tar")))
-        code, out = self.open(path, digest)
-        self.assertEqual(code, 0, out)
-        self.assertNotIn("PRIVATE-SENTINEL", out)
-        self.assertEqual(self.outputs(), {"lineage": self.env["STATE_LINEAGE"], "serial": "42"})
-        with open(self.env["GITHUB_ENV"]) as handle:
-            plan_dir = handle.read().strip().split("=", 1)[1]
-        self.assertEqual(sorted(os.listdir(plan_dir)), ["metadata.json", "plan"])
-        code, out = self.bundle("check-expiry", OCI_PLAN_DIR=plan_dir)
-        self.assertEqual(code, 0, out)
-        with open(os.path.join(plan_dir, "metadata.json")) as handle:
-            metadata = json.load(handle)
-        self.assertEqual((metadata["run_id"], metadata["run_attempt"]), ("35240681035", "1"))
-        code, out = self.bundle("cleanup", OCI_PLAN_DIR=plan_dir)
-        self.assertEqual(code, 0, out)
-        self.assertFalse(os.path.exists(plan_dir))
-
-    def test_reviewer_can_read_the_plan_text(self):
-        path, _ = self.seal()
-        key = os.path.join(self.tmp, "reviewer.key")
-        with open(key, "w") as handle:
-            handle.write(self.keys["reviewer"][0] + "\n")
-        out = os.path.join(self.tmp, "bundle.tar")
-        subprocess.run([AGE, "--decrypt", "--identity", key, "--output", out, path], check=True)
-        with tarfile.open(out) as archive:
-            self.assertEqual(sorted(archive.getnames()), ["metadata.json", "plan", "plan.txt"])
-            self.assertIn(b"PRIVATE-SENTINEL", archive.extractfile("plan.txt").read())
-
-    def test_open_refusals(self):
-        path, digest = self.seal()
-        cases = {
-            "digest": dict(EXPECTED_DIGEST="sha256:" + "0" * 64),
-            "identity": dict(OCI_PLAN_IDENTITY=self.keys["other"][0]),
-            "source": dict(SOURCE_SHA=fake.OLD),
-            "terraform": dict(TF_VERSION="1.15.7"),
-            "run": dict(GITHUB_RUN_ID="35240681036"),
-            "attempt": dict(GITHUB_RUN_ATTEMPT="2"),
-            "repository": dict(GITHUB_REPOSITORY="someone/test-infra"),
-            "no identity": dict(OCI_PLAN_IDENTITY=""),
-        }
-        for name, overrides in cases.items():
-            with self.subTest(name):
-                code, out = self.open(path, digest, **overrides)
-                self.assertEqual(code, 1, out)
-        with open(self.lock, "a") as handle:
-            handle.write("changed\n")
-        code, _ = self.open(path, digest)
-        self.assertEqual(code, 1, "lock changed")
-
-    def test_expired_plan(self):
-        path, digest = self.seal()
-        code, out = self.open(path, digest)
-        self.assertEqual(code, 0, out)
-        # Re-seal with a validity already in the past.
-        script = os.path.join(self.tmp, "bundle.sh")
-        with open(BUNDLE) as source, open(script, "w") as target:
-            target.write(source.read().replace("PLAN_VALIDITY_SECONDS=86400", "PLAN_VALIDITY_SECONDS=-1"))
-        env = dict(self.env)
-        code, out = run(script, ["seal", "production"], env)
-        self.assertEqual(code, 0, out)
-        outputs = self.outputs()
-        time.sleep(1)
-        code, out = self.open(outputs["path"], outputs["digest"])
-        self.assertEqual(code, 1)
-        self.assertIn("expired", out)
-
-    def test_expiry_is_checked_again_before_apply(self):
-        path, digest = self.seal()
-        code, out = self.open(path, digest)
-        self.assertEqual(code, 0, out)
-        with open(self.env["GITHUB_ENV"]) as handle:
-            plan_dir = handle.read().strip().split("=", 1)[1]
-        metadata_path = os.path.join(plan_dir, "metadata.json")
-        with open(metadata_path) as handle:
-            metadata = json.load(handle)
-        metadata["expires_at"] = int(time.time()) - 1
-        with open(metadata_path, "w") as handle:
-            json.dump(metadata, handle)
-        code, out = self.bundle("check-expiry", OCI_PLAN_DIR=plan_dir)
-        self.assertEqual(code, 1)
-        self.assertIn("expired", out)
-
-    def test_review_bundle_is_not_appliable(self):
-        code, out = self.bundle("seal", "review", PR_NUMBER="7", HEAD_SHA=fake.HEAD,
-                                BASE_SHA=fake.MASTER, MERGE_SHA=fake.MERGE)
-        self.assertEqual(code, 0, out)
-        outputs = self.outputs()
-        code, out = self.open(outputs["path"], outputs["digest"])
-        self.assertEqual(code, 1)
-
-    def test_seal_refusals(self):
-        for name, overrides in {
-                "no recipients": dict(OCI_PLAN_RECIPIENTS=""),
-                "bad recipient": dict(OCI_PLAN_RECIPIENTS="ssh-ed25519 AAAA"),
-                "no lineage": dict(STATE_LINEAGE=""),
-                "bad session": dict(OCI_SESSION_DIR=self.tmp)}.items():
-            with self.subTest(name):
-                code, _ = self.bundle("seal", "production", **overrides)
-                self.assertEqual(code, 1)
-
-    def test_state_checks(self):
-        state = os.path.join(self.tmp, "state.json")
-        with open(state, "w") as handle:
-            json.dump({"lineage": self.env["STATE_LINEAGE"], "serial": 42, "resources": ["secret"]}, handle)
-        code, out = self.bundle("state-meta", state)
-        self.assertEqual((code, out.split()), (0, [f"lineage={self.env['STATE_LINEAGE']}", "serial=42"]))
-        self.assertEqual(self.bundle("check-state", state, self.env["STATE_LINEAGE"], "42")[0], 0)
-        self.assertEqual(self.bundle("check-state", state, self.env["STATE_LINEAGE"], "43")[0], 1)
-        self.assertEqual(self.bundle("check-state", state, "00000000-0000-0000-0000-000000000000", "42")[0], 1)
 
 
 if __name__ == "__main__":
