@@ -12,6 +12,8 @@ defaults:
   run:
     working-directory: config/clusters/aws
 
+permissions: {}
+
 jobs:
   plan:
     if: github.repository == 'falcosecurity/test-infra' && github.ref == 'refs/heads/master'

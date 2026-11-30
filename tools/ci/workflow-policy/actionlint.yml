@@ -1,0 +1,5 @@
+# Labels used by the shared policy's registered repositories.
+self-hosted-runner:
+  labels:
+    - ubuntu-24.04-s390x
+    - kernel-testing-matrix

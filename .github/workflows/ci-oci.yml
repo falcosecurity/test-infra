@@ -8,6 +8,8 @@ permissions:
 
 jobs:
   autobump-config:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -23,6 +25,8 @@ jobs:
           renovate-config-validator --strict /config/renovate.json
 
   manifests:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -35,6 +39,8 @@ jobs:
         run: bash tools/ci/verify-manifests.sh oci
 
   jobs-checker:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -47,6 +53,8 @@ jobs:
         run: bash tools/ci/verify-prow.sh
 
   terraform:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -67,6 +75,8 @@ jobs:
         run: bash tools/ci/verify-terraform.sh
 
   scan-terraform:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

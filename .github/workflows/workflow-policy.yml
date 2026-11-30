@@ -1,0 +1,109 @@
+name: Workflow policy
+
+on:
+  pull_request:
+
+permissions: {}
+cache-mode: none
+
+jobs:
+  source:
+    name: workflow-policy-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Verify the central workflow source
+        id: source
+        env:
+          POLICY_REF: ${{ job.workflow_ref }}
+          POLICY_SHA: ${{ job.workflow_sha }}
+        run: |
+          ref_prefix=falcosecurity/test-infra/.github/workflows/workflow-policy.yml@
+          if [[ "$GITHUB_REPOSITORY" == falcosecurity/test-infra &&
+                "$POLICY_REF" == "$ref_prefix"refs/pull/*/merge ]]; then
+            echo "::error title=Repository-local run::Use the test-infra run selected by the organization ruleset."
+            exit 1
+          fi
+          if [[ ! "$POLICY_SHA" =~ ^[0-9a-f]{40}$ ||
+                "$POLICY_REF" != "$ref_prefix"refs/heads/master &&
+                "$POLICY_REF" != "$ref_prefix$POLICY_SHA" ]]; then
+            echo "Configure the organization rule with the reviewed central workflow SHA." >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$POLICY_SHA" >> "$GITHUB_OUTPUT"
+
+  workflow-policy:
+    name: workflow-policy
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch the trusted policy bundle
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: falcosecurity/test-infra
+          ref: ${{ needs.source.outputs.sha }}
+          path: policy
+          sparse-checkout: |
+            .github/workflows/workflow-policy.yml
+            tools/ci/workflow-policy
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Fetch the candidate tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Install pinned tools
+        run: bash policy/tools/ci/workflow-policy/install-tools.sh "$RUNNER_TEMP/workflow-policy-tools"
+      - name: Verify candidate workflows
+        env:
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          tools="$RUNNER_TEMP/workflow-policy-tools/bin"
+          "$tools/python" policy/tools/ci/workflow-policy/check.py \
+            --repo "$GITHUB_REPOSITORY" --checkout candidate --revision "$CANDIDATE_SHA" \
+            --actionlint "$tools/actionlint" --zizmor "$tools/zizmor"
+
+  managed-chart-policy:
+    name: managed-chart-policy
+    if: github.repository == 'falcosecurity/charts'
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Fetch the trusted chart policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: falcosecurity/test-infra
+          ref: ${{ needs.source.outputs.sha }}
+          path: policy
+          sparse-checkout: tools/ci/workflow-policy
+          persist-credentials: false
+      - name: Fetch the chart merge and parent objects
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: candidate
+          fetch-depth: 2
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Install pinned tools
+        run: bash policy/tools/ci/workflow-policy/install-tools.sh "$RUNNER_TEMP/workflow-policy-tools"
+      - name: Enforce the base-managed chart mapping
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          "$RUNNER_TEMP/workflow-policy-tools/bin/python" policy/tools/ci/workflow-policy/check_charts.py \
+            --checkout candidate --revision "$CANDIDATE_SHA"

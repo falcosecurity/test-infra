@@ -1,0 +1,3558 @@
+{
+  "lint_rationales": {
+    "falco-build-images": {
+      "identity": "GitHub-hosted workflow job using the repository's read-only source token",
+      "input": "Docker Hub base-image names selected in the package-build workflow.",
+      "owner": "falcosecurity/falco maintainers",
+      "reason": "Existing compiler images are used by read-only build jobs. Mutable image contents remain a supply-chain issue.",
+      "retirement": "Pin the build images by digest and automate their updates."
+    },
+    "falco-build-inputs": {
+      "identity": "Read-only build or test job of the PR, image-trust, protected-branch or release caller.",
+      "input": "Checked-in caller options, architecture matrices, release tags or CMake version output from the same build revision.",
+      "owner": "falcosecurity/falco maintainers",
+      "reason": "Version and options are scoped to the code this CI already builds and tests. Direct substitution remains a concern for future privileged callers.",
+      "retirement": "Use quoted environment inputs and validate version/tag grammar at reusable entry points."
+    },
+    "falco-dev-inputs": {
+      "identity": "GitHub-hosted workflow job using the repository's read-only source token",
+      "input": "Checked-in dev-build caller sets build_type and the engine fingerprint command.",
+      "owner": "falcosecurity/falco maintainers",
+      "reason": "The current PR job deliberately builds and runs candidate code in the same read-only runner.",
+      "retirement": "Move the fixed fingerprint script into the reusable and consume build options as data."
+    },
+    "falco-helm-cache": {
+      "identity": "GitHub-hosted workflow job using the repository's read-only source token",
+      "input": "Tracked Helm smoke test and go.mod on the checked-out revision.",
+      "owner": "falcosecurity/falco maintainers",
+      "reason": "PR caches remain in their merge-ref scope. Master cache writes come from its push workflow.",
+      "retirement": "Disable implicit setup-go caching if redundant or move to a dedicated trusted writer."
+    },
+    "falco-publish-images": {
+      "identity": "Master or release package job with registry/publishing authentication.",
+      "input": "Docker Hub Fedora and Debian tags selected by package-publishing jobs.",
+      "owner": "falcosecurity/falco maintainers",
+      "reason": "Existing publisher dependencies are tied to reviewed release/master workflows. Mutable images can still affect these privileged jobs.",
+      "retirement": "Pin each publisher container by digest and verify the build on supported architectures."
+    },
+    "falco-publish-inputs": {
+      "identity": "Master push and repository release publishers with their existing registry/package credentials.",
+      "input": "Checked-in publish callers provide build outputs, release tags and the selected version bucket.",
+      "owner": "falcosecurity/falco maintainers",
+      "reason": "Publishing callers are tied to their reviewed triggers. Shell substitution into publishing commands remains a privileged sink.",
+      "retirement": "Validate release inputs and pass them as quoted argv to each publisher."
+    },
+    "falco-release-metadata": {
+      "identity": "Repository release event and its release jobs.",
+      "input": "GitHub release tag and author plus the release-settings job outputs.",
+      "owner": "falcosecurity/falco maintainers",
+      "reason": "Release metadata comes from release publishing rather than the external PR route. Direct substitution into scripts remains release CI debt.",
+      "retirement": "Pass tags, author and bucket suffix through validated environment inputs."
+    },
+    "libs-build-images": {
+      "identity": "Libs CI builder; no publishing step consumes a credential directly from these image settings.",
+      "input": "Checked-in Debian, Alpine, Fedora and Driverkit image names used by build/test jobs.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "Image selection comes from workflow code. Mutable image contents remain a supply-chain issue.",
+      "retirement": "Pin all builder images to multi-architecture digests and test the updates."
+    },
+    "libs-cache": {
+      "identity": "GitHub-hosted workflow job using the repository's read-only source token",
+      "input": "The selected build revision and same-run build output consumed by the e2e matrix.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "GitHub scopes ordinary PR cache saves to the merge ref. Trusted branch writers remain explicitly registered by trigger.",
+      "retirement": "Use a same-run artifact for build handoff and disable sccache writes wherever shared caches can cross trust boundaries."
+    },
+    "libs-coverage-token": {
+      "identity": "Coverage job with a read-only GitHub token. External forks have no repository secrets with the required settings.",
+      "input": "Repository Codecov upload token passed to the pinned upload action.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "The token is scoped to the existing coverage publisher. Its direct use in the action input remains tracked.",
+      "retirement": "Use Codecov OIDC or tokenless upload for all supported coverage runs."
+    },
+    "libs-install-inputs": {
+      "identity": "Libs build and driver-test jobs using the checked-out local actions.",
+      "input": "Reviewed caller versions, architecture and target matrices and the composite's derived Zig values.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "These tools are installed in the jobs that already build the checked-out revision. The exact local definitions are also locked centrally.",
+      "retirement": "Pass inputs as quoted environment arguments and validate values before writing runner environment files."
+    },
+    "libs-kernel-badge": {
+      "identity": "Scheduled badge job after the kernel build with no GitHub token scopes.",
+      "input": "Repository gist token passed to the pinned badge action.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "The credential is used on the existing scheduled route. The action can still exercise the gist token's access.",
+      "retirement": "Use a narrowly scoped publishing identity or remove the external badge secret."
+    },
+    "libs-kernel-input": {
+      "identity": "Compute job with an empty GitHub token grant.",
+      "input": "Writer-only dispatch linux-version input, or version read from the upstream Arch Linux packaging repository on schedule.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "The manual override is maintainer-controlled and the input is separate from external PR traffic. Direct substitution remains.",
+      "retirement": "Validate the version and pass it to the shell through a quoted environment variable."
+    },
+    "libs-kernel-runner": {
+      "identity": "Self-hosted kernel-testing matrix used by the canonical repo and its release callers.",
+      "input": "A checked-in caller selects the revision and architecture. Drivers PRs using this runner require a same-repository head.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "Fork PRs cannot directly use this runner via Drivers CI; existing master, release and internal PR inputs still need enforced isolation.",
+      "retirement": "Use an isolated ephemeral kernel-test runner group with explicit caller access."
+    },
+    "libs-performance-runners": {
+      "identity": "Self-hosted performance runner matched by the existing Linux/x64 labels.",
+      "input": "Perf PR inputs and tracked master benchmark sources. PR checkout content is untrusted.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "The baseline preserves performance testing with read-only GitHub permissions. Runner isolation and cleanup are a separate unresolved boundary.",
+      "retirement": "Prove disposable sandboxing for PR builds and segregate trusted benchmark runners, or move PR jobs to hosted runners."
+    },
+    "libs-ppc-ssh": {
+      "identity": "Driver test job on push or a PR from the canonical Libs repository only.",
+      "input": "Repository PPC64LE connection secrets and exact SSH action inputs.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "The fork predicate limits use of the existing SSH test identity and the action is SHA-pinned. The credentials still grant remote access.",
+      "retirement": "Use short-lived constrained SSH credentials or an isolated runner that avoids repository SSH secrets."
+    },
+    "libs-release-metadata": {
+      "identity": "Repository release or writer dispatch and its scoped release writer.",
+      "input": "GitHub release tag and release author supplied to the release-body workflow.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "The current path is maintainer-controlled. Release strings still reach shell or Python source.",
+      "retirement": "Validate the tag and pass author/version through data variables."
+    },
+    "libs-run-reporters": {
+      "identity": "Base-owned workflow_run reporters with actions: read and pull-requests: write only.",
+      "input": "GitHub's parent-run ID and PR identity. Parent PR artifacts are untrusted report data.",
+      "owner": "falcosecurity/libs maintainers",
+      "reason": "The reporters link the destination to GitHub's parent-run PR and post a report. Exact workflow bytes and read-only cache mode are guarded. Archive extraction and untrusted report formatting remain debt.",
+      "retirement": "Consume size-limited validated report data without extracting arbitrary archive paths in a write job."
+    },
+    "sidekick-service-images": {
+      "identity": "E2E service jobs on GitHub-hosted runners; consistency of service images is independent of the release identity.",
+      "input": "Postgres, Loki and Alertmanager versions are fixed in checked-in matrices.",
+      "owner": "falcosecurity/falcosidekick maintainers",
+      "reason": "Tests rely on these existing service versions. Tags remain mutable and should be replaced with digests.",
+      "retirement": "Version and pin each service image by digest across the test matrices."
+    },
+    "test-infra-autobump-credential": {
+      "identity": "Scheduled canonical master dependency automation with an empty GitHub token grant.",
+      "input": "Repository Prow OAuth credential passed to a SHA-pinned Renovate action.",
+      "owner": "falcosecurity/test-infra maintainers",
+      "reason": "Prow's existing dedicated credential is used for update proposals. Its OAuth capabilities remain outside the workflow token ceiling.",
+      "retirement": "Replace the OAuth credential with an installation token limited to the update repository and required scopes."
+    },
+    "test-infra-prow-credentials": {
+      "identity": "Writer-dispatched canonical master deployment job with AWS OIDC.",
+      "input": "Repository Prow HMAC/OAuth/service-account credentials consumed by the deployment step.",
+      "owner": "falcosecurity/test-infra maintainers",
+      "reason": "Credentials are passed through environment variables in the existing AWS deployment. An environment-scoped identity would reduce the repository-secret exposure.",
+      "retirement": "Move deploy credentials to a protected deployment environment or replace them with short-lived credentials."
+    }
+  },
+  "repositories": {
+    "falcosecurity/charts": {
+      "lint_allowances": {},
+      "lint_baseline": "6f3fe9865d5e0193b125c7e09439c147c1e6c931",
+      "local_actions": {},
+      "workflows": {
+        ".github/workflows/docs.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "readme": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "7b64613ae0e1f5ab689b22d44ee32acb9f410790e597e053ec4e87a002596f42"
+        },
+        ".github/workflows/links.yml": {
+          "cache": {
+            "$workflow": {
+              "schedule": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "schedule",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "linkChecker": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "ceb84ba7ebb7872c6ffb2c3d4952896d5e78cef03f8d6db42aeab3be1b7f6465"
+        },
+        ".github/workflows/managed-charts.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request_target": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request_target"
+          ],
+          "jobs": {
+            "comment": {
+              "pull-requests": "write"
+            },
+            "managed-charts": {
+              "contents": "read",
+              "pull-requests": "read"
+            }
+          },
+          "metadata_sha256": "83637a12fd1fdaa5f15c0717e3027b82e421e13a0acd5fe286ac76457be9ff60",
+          "permissions": {},
+          "trigger_sha256": "7be5ec4a973909e38deeaf1a1e0bac0c9dfa89d1a43c7296c865917e55ce2149",
+          "writes": {
+            "comment": {
+              "pull-requests": "Create or update the result comment on its pull request."
+            }
+          }
+        },
+        ".github/workflows/release.yml": {
+          "cache": {
+            "$workflow": {
+              "push": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "push"
+          ],
+          "jobs": {
+            "release": {
+              "contents": "write",
+              "id-token": "write",
+              "packages": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "5ad5661f1157cd0704351a12051704ea66eea8def647869d094663dcb3823ab0",
+          "writes": {
+            "release": {
+              "contents": "Create chart releases, update their release flags and push the chart index.",
+              "id-token": "Sign OCI chart digests with Cosign.",
+              "packages": "Publish chart archives to GHCR."
+            }
+          }
+        },
+        ".github/workflows/test.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "test": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "7b64613ae0e1f5ab689b22d44ee32acb9f410790e597e053ec4e87a002596f42"
+        }
+      }
+    },
+    "falcosecurity/falco": {
+      "lint_allowances": {
+        "0e1090c34544f8dc6721b810b16421ce540a6b4fad4b476fe9ee36a5119ec14e": {
+          "count": 7,
+          "path": ".github/workflows/reusable_build_docker.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 3
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "12ccb4a65c977f9ad6ce46e6de4ad7e72fa624e5589f1fc6f21f19a38fa5a6c2": {
+          "count": 3,
+          "path": ".github/workflows/reusable_publish_docker.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 10
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "16d3701c1c346bec5ea62e1a56b2e6aedcdf52e81e66ec86bcf55a7adbe41de7": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-packages-release"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 1
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "1f280d87b869477907db226cc5769b30273efa42ad5282097f225112582109dc": {
+          "count": 1,
+          "path": ".github/workflows/release.yaml",
+          "rationale": "falco-release-metadata",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "release-body"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "2024bb517490b87d08879b70a55de7df984d1fe0ce6b9c5aad9424657aa6be85": {
+          "count": 8,
+          "path": ".github/workflows/reusable_publish_docker.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 15
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "23c9ea887e86d50a7a29b9ba13a498dcfc7e209d37671ac72cd9a6d63f8de47a": {
+          "count": 1,
+          "path": ".github/workflows/release.yaml",
+          "rationale": "falco-release-metadata",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "release-body"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 5
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "43804e631d725fa750491d23779141817d2863392edb0f66c26c1587db5926e2": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-win32-package"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "490c83ab264b73eedb3b9fb93c0858acb52f1ca1b228b16e6480ec72e1c758f5": {
+          "count": 8,
+          "path": ".github/workflows/reusable_publish_docker.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 8
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "4f387fc49465b204d03e972643f5d351a7f94edbf9d4b6d03810097d22ea126e": {
+          "count": 1,
+          "path": ".github/workflows/reusable_publish_packages.yaml",
+          "rationale": "falco-publish-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-packages"
+            },
+            {
+              "Key": "container"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "506e36f934993484403c087e83c0018417b3e39824a7dab3509f308bfe7ceed6": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-musl-package"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "51327b972d596729f77f22c2ed094378832e1734dc1d827f65be36e252c908bb": {
+          "count": 4,
+          "path": ".github/workflows/reusable_publish_docker.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 13
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "563b2bd60d1907cd0af4c2c7351a8809355f3715142a78516cae24b15305474d": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_dev.yaml",
+          "rationale": "falco-dev-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-and-test"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 4
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "5ae3a36cff0e0a7a66f42a4c3931a88897e7c0d98b629e4157195913a4dfe0a1": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-musl-package"
+            },
+            {
+              "Key": "container"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "60f0612350738b7ee2cc2d9e567cc9095e2425efa3c431227f661ecfd49eada2": {
+          "count": 3,
+          "path": ".github/workflows/reusable_publish_packages.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-packages"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 11
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "6bd5acfc0571327f3dceba3d41e6894a6efdd421b68a416230ed6e767c2f576b": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-modern-bpf-skeleton"
+            },
+            {
+              "Key": "container"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "7aead7f14c98bf1e706e4e7f81375eecc36f2073958674a1841b87319b17369c": {
+          "count": 4,
+          "path": ".github/workflows/reusable_publish_packages.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-packages"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 12
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "809bfa7111aa8b6fb4dbdf361383e35c90c7ca9ac3a8f22d0f13abe540e364a6": {
+          "count": 7,
+          "path": ".github/workflows/reusable_build_docker.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 5
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "81baedacb84ad58eae627debb909504b3210a7d040ffd3b8963b438b2d6c5ce9": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-wasm-package"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 3
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "878fd67722735315fb5dda4962574b8fb20f4878af6ff980e5ac6adac4db2882": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_dev.yaml",
+          "rationale": "falco-dev-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-and-test"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 7
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "8fadd230f6ef585c047cc1e6e9d6623ef36f33168aae0c7d72ed4e9c3ed1ee16": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-macos-package"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 1
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "91c43c23a7854d3034726d1ef13c37f2ca43750649ca62db006a5547bc730485": {
+          "count": 2,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-musl-package"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 5
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "92494f79052a778a8af4a7276d389f79f9f115adb9f028ca1522dda31ecaadd3": {
+          "count": 2,
+          "path": ".github/workflows/reusable_test_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "test-packages"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 1
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "9d5dd8e3929865e8a92023915245cb99ef11d66f8254e40970087bdc17457442": {
+          "count": 8,
+          "path": ".github/workflows/reusable_publish_docker.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 14
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "a1f46c4b86e4b84c6f3e6116055499c68bff004fa5d2ac8939286a53ab25c540": {
+          "count": 8,
+          "path": ".github/workflows/reusable_build_docker.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 4
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "a2ff318ee36d14eccdcdf12f1c0397f5544f858084d4077aae6e69be35269c14": {
+          "count": 1,
+          "path": ".github/workflows/helm-check.yaml",
+          "rationale": "falco-helm-cache",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "helm-check"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "uses"
+            }
+          ],
+          "rule": "cache-poisoning"
+        },
+        "a61dc6f273dd6d9b400293d7004d1b06f22ef3c9e56a470e91a0b520a62d0066": {
+          "count": 7,
+          "path": ".github/workflows/reusable_build_docker.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "af542b5c8559ffb08e11f50bb9170c0dddac007f52de7c554739727fa2446db0": {
+          "count": 1,
+          "path": ".github/workflows/reusable_publish_packages.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-packages"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 10
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "b118529e2b4769a8149b733ec96ee0beb96681cf8ce772479514cc6be35f4d6c": {
+          "count": 3,
+          "path": ".github/workflows/reusable_publish_docker.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 9
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "bd3ccd705f42a9acab0a4366e7390fe4ca3cf92a2bfc7a70a9bb8bbf7d5fa5a1": {
+          "count": 2,
+          "path": ".github/workflows/reusable_publish_packages.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-packages"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 13
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "c12cc89aebf06633905b223f8b85ff9f16ab85ec88dc5667e74e619d59a9b453": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-packages-release"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 5
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "dbbcc65733a47d4a036f10befb3f03e139b5874c44e32c0133411f7505aca314": {
+          "count": 3,
+          "path": ".github/workflows/reusable_publish_docker.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 12
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "e3112d653d75e5b4bf2ad52c36384649cbbf3534499e6282ae0bfcdd25513d9d": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-modern-bpf-skeleton"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "ef3232aac764f04a050a19dac296d9f70263c1d92238b354ca9deb05d80297d7": {
+          "count": 3,
+          "path": ".github/workflows/reusable_publish_docker.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-docker"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 11
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "f1cf6eea020cb1fdaa855dcf3245b2cc62ff78cfc51f884900a34f5289ae527a": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-packages-debug"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 4
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "fd168a27b7887cd1f9408cc3fa5c0dba80587f158c381d23e2537051a0f12e2a": {
+          "count": 1,
+          "path": ".github/workflows/release.yaml",
+          "rationale": "falco-release-metadata",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "release-settings"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 1
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "fe0427502d18314afd01e767132d64c736f02f88a3089264eaf128cd035e8b29": {
+          "count": 3,
+          "path": ".github/workflows/reusable_publish_packages.yaml",
+          "rationale": "falco-publish-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-packages-deb"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 6
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "fe1e12eb02db15ad2455c9ec5e163a4455aa06ffe56af2cffc75b35b7e7c9796": {
+          "count": 1,
+          "path": ".github/workflows/reusable_publish_packages.yaml",
+          "rationale": "falco-publish-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "publish-packages-deb"
+            },
+            {
+              "Key": "container"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "fe3fd6094873455165d9cc9d1ef28ac7db3d634e4160e6ea1274fdae994ea569": {
+          "count": 1,
+          "path": ".github/workflows/reusable_build_packages.yaml",
+          "rationale": "falco-build-inputs",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-packages-sanitizers"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 3
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        }
+      },
+      "lint_baseline": "74ccf76b7b2d85ff42c97da6bd6a716b0d1d17b9",
+      "local_actions": {
+        ".github/actions/event-generator-tests/action.yml": "ad0ce484ca066bc44aa74c7c6a22f5a991bbfd2ed99d939cb65aabd6e814313b"
+      },
+      "workflows": {
+        ".github/workflows/bump-libs.yaml": {
+          "cache": {
+            "$workflow": {
+              "schedule": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "schedule",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "bump-libs": {
+              "contents": "write",
+              "pull-requests": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "174bf3811f630a5564f88c7f74e546c17773bafbfe4f2e42506ebe1106e6a15f",
+          "writes": {
+            "bump-libs": {
+              "contents": "Push the commit on the dependency bump branch.",
+              "pull-requests": "Open or update the dependency bump PR."
+            }
+          }
+        },
+        ".github/workflows/ci.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "build-dev": {
+              "contents": "read"
+            },
+            "build-dev-minimal": {
+              "contents": "read"
+            },
+            "build-dev-minimal-arm64": {
+              "contents": "read"
+            },
+            "build-dev-packages-arm64": {
+              "contents": "read"
+            },
+            "build-dev-packages-x86_64": {
+              "contents": "read"
+            },
+            "check-engine-checksum": {
+              "contents": "read"
+            },
+            "check-engine-version": {
+              "contents": "read"
+            },
+            "fetch-version": {
+              "contents": "read"
+            },
+            "test-dev-packages": {
+              "contents": "read"
+            },
+            "test-dev-packages-arm64": {
+              "contents": "read"
+            },
+            "test-dev-packages-with-evtgen": {
+              "contents": "read"
+            },
+            "test-dev-packages-with-evtgen-arm64": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "fca172bc651ab6e952e2fb382ee5d13fb4f241f7402ee5bd1da3e9642e7d516b"
+        },
+        ".github/workflows/codeql.yaml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push"
+          ],
+          "jobs": {
+            "analyze": {
+              "actions": "read",
+              "contents": "read",
+              "security-events": "write"
+            }
+          },
+          "permissions": {},
+          "privileged_sha256": "c0f3e5d75650f3429c217ea8e1be59573b6dd82dd5e9de5d58f3dfd28509dc3e",
+          "trigger_sha256": "1c478938abc0899ce6a1882fb7a0cd54ebce85fd7ed77dfc56679383dc7b12e2",
+          "writes": {
+            "analyze": {
+              "security-events": "Upload CodeQL or Scorecard SARIF results to code scanning."
+            }
+          }
+        },
+        ".github/workflows/codespell.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "codespell": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "113bd0add4e75e0352f6dad2e246dc7363e5acdbb63b1e6f8867e367426193d8"
+        },
+        ".github/workflows/engine-version-weakcheck.yaml": {
+          "cache": {
+            "$workflow": {
+              "pull_request_target": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request_target"
+          ],
+          "jobs": {
+            "check-engine-version-weak": {
+              "pull-requests": "write"
+            },
+            "paths-filter": {
+              "pull-requests": "read"
+            }
+          },
+          "metadata_sha256": "148cc72e6e85d3ba90348044f5c5fbfb16da728272a52bcb7ad798dcf28b6582",
+          "permissions": {},
+          "trigger_sha256": "515fd9dfdacd5cb50f9ae2e5d55431c399ea68e89685757b91964189fb5f3485",
+          "writes": {
+            "check-engine-version-weak": {
+              "pull-requests": "Create or update the result comment on its pull request."
+            }
+          }
+        },
+        ".github/workflows/format.yaml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push"
+          ],
+          "jobs": {
+            "format": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "e14122585ffa598ea3e35f625b6e712ad4130f85ee8d4256c3c73a03ce989e4a"
+        },
+        ".github/workflows/helm-check.yaml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push"
+          ],
+          "jobs": {
+            "helm-check": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "8fd03c6b8a31c943fb3962100f14a3fafdf18d6fba574073d1fd785ca8c28750"
+        },
+        ".github/workflows/image-trust.yaml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "build-and-test-images": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "3dc008f2a15b3772ea11996621eef086c8fea74707536c19b5441d5413ea1ada"
+        },
+        ".github/workflows/insecure-api.yaml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "insecure-api": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "f26790208922c34326ef97a68cdbba3068cf56c688afe2798c72e5dd70adb1cc"
+        },
+        ".github/workflows/master.yaml": {
+          "cache": {
+            "$workflow": {
+              "push": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "push"
+          ],
+          "jobs": {
+            "build-dev-docker": {
+              "contents": "read"
+            },
+            "build-dev-docker-arm64": {
+              "contents": "read"
+            },
+            "build-dev-packages": {
+              "contents": "read"
+            },
+            "build-dev-packages-arm64": {
+              "contents": "read"
+            },
+            "fetch-version": {
+              "contents": "read"
+            },
+            "publish-dev-docker": {
+              "attestations": "write",
+              "contents": "read",
+              "id-token": "write"
+            },
+            "publish-dev-packages": {
+              "contents": "read",
+              "id-token": "write"
+            },
+            "test-dev-packages": {
+              "contents": "read"
+            },
+            "test-dev-packages-arm64": {
+              "contents": "read"
+            },
+            "test-dev-packages-with-evtgen": {
+              "contents": "read"
+            },
+            "test-dev-packages-with-evtgen-arm64": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "315646785f06cc5775baeeb415189918ed1c6fa7eb3766233ce4d1d7b6ea2d45",
+          "writes": {
+            "publish-dev-docker": {
+              "attestations": "Record image provenance with the artifact attestations API.",
+              "id-token": "Authenticate Docker Hub and AWS ECR, and sign or attest image digests."
+            },
+            "publish-dev-packages": {
+              "id-token": "Federate to the AWS package publishing role."
+            }
+          }
+        },
+        ".github/workflows/release.yaml": {
+          "cache": {
+            "$workflow": {
+              "release": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "release"
+          ],
+          "jobs": {
+            "build-docker": {
+              "contents": "read"
+            },
+            "build-docker-arm64": {
+              "contents": "read"
+            },
+            "build-packages": {
+              "contents": "read"
+            },
+            "build-packages-arm64": {
+              "contents": "read"
+            },
+            "publish-docker": {
+              "attestations": "write",
+              "contents": "read",
+              "id-token": "write"
+            },
+            "publish-packages": {
+              "contents": "read",
+              "id-token": "write"
+            },
+            "release-body": {
+              "contents": "write",
+              "pull-requests": "read"
+            },
+            "release-settings": {
+              "contents": "read"
+            },
+            "test-packages": {
+              "contents": "read"
+            },
+            "test-packages-arm64": {
+              "contents": "read"
+            },
+            "test-packages-with-evtgen": {
+              "contents": "read"
+            },
+            "test-packages-with-evtgen-arm64": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "851eadee2e54a290164a642efaf1df2c26e6697be4388fbca16d77aad46e6085",
+          "writes": {
+            "publish-docker": {
+              "attestations": "Record image provenance with the artifact attestations API.",
+              "id-token": "Authenticate Docker Hub and AWS ECR, and sign or attest image digests."
+            },
+            "publish-packages": {
+              "id-token": "Federate to the AWS package publishing role."
+            },
+            "release-body": {
+              "contents": "Publish release assets or update release notes."
+            }
+          }
+        },
+        ".github/workflows/reusable_build_dev.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "build-and-test": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "5340911ec97fff09b00e0209df9a6ea6736cffd5dfdb88b1e412bd2ef393ee31"
+        },
+        ".github/workflows/reusable_build_docker.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "build-docker": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "3683ef1c1cea3b5c3640271ed67973b2b4a80ea18a95530cd4af613589633bd1"
+        },
+        ".github/workflows/reusable_build_packages.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "build-macos-package": {
+              "contents": "read"
+            },
+            "build-modern-bpf-skeleton": {
+              "contents": "read"
+            },
+            "build-musl-package": {
+              "contents": "read"
+            },
+            "build-packages-debug": {
+              "contents": "read"
+            },
+            "build-packages-release": {
+              "contents": "read"
+            },
+            "build-packages-sanitizers": {
+              "contents": "read"
+            },
+            "build-wasm-package": {
+              "contents": "read"
+            },
+            "build-win32-package": {
+              "contents": "read"
+            },
+            "test-package-scripts": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "d3432dacd146dca74443a35cbf88015dbfc960f501322cecafd1017bc0cb0d8f"
+        },
+        ".github/workflows/reusable_fetch_version.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "fetch-version": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "ef89ee3112070413e5a476f46c337249e056f46987dbfb10315d8f1d563325d4"
+        },
+        ".github/workflows/reusable_publish_docker.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "publish-docker": {
+              "attestations": "write",
+              "contents": "read",
+              "id-token": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "fe2e30311b7443f3a1730854c7a549dbaf9b159b85a949a4cb1c06b211f4f05c",
+          "writes": {
+            "publish-docker": {
+              "attestations": "Record image provenance with the artifact attestations API.",
+              "id-token": "Authenticate Docker Hub and AWS ECR, and sign or attest image digests."
+            }
+          }
+        },
+        ".github/workflows/reusable_publish_packages.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "publish-packages": {
+              "contents": "read",
+              "id-token": "write"
+            },
+            "publish-packages-deb": {
+              "contents": "read",
+              "id-token": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "568b767b3eb7f4f1ecd1b9275e5a84a3c9e4fd396bc80f5d91d1473e76ba5a47",
+          "writes": {
+            "publish-packages": {
+              "id-token": "Federate to the AWS package publishing role."
+            },
+            "publish-packages-deb": {
+              "id-token": "Federate to the AWS package publishing role."
+            }
+          }
+        },
+        ".github/workflows/reusable_test_packages.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "test-packages": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "4bd44c9abb750fb49a667309227b47787daacfff4dbd289657ed6edba02cbbc4"
+        },
+        ".github/workflows/reusable_test_packages_with_evtgen.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "test-packages-with-event-generator": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "4bd44c9abb750fb49a667309227b47787daacfff4dbd289657ed6edba02cbbc4"
+        },
+        ".github/workflows/scorecard.yaml": {
+          "cache": {
+            "$workflow": {
+              "push": "write",
+              "schedule": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "push",
+            "schedule"
+          ],
+          "jobs": {
+            "analysis": {
+              "id-token": "write",
+              "security-events": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "ae4dab0dae8affde159f9255d6fa2526ed55d1ba19d8a653aa444a31c08c541c",
+          "writes": {
+            "analysis": {
+              "id-token": "Publish the signed Scorecard result.",
+              "security-events": "Upload CodeQL or Scorecard SARIF results to code scanning."
+            }
+          }
+        },
+        ".github/workflows/staticanalysis.yaml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "staticanalysis": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "113bd0add4e75e0352f6dad2e246dc7363e5acdbb63b1e6f8867e367426193d8"
+        }
+      }
+    },
+    "falcosecurity/falcosidekick": {
+      "lint_allowances": {
+        "205116afca171daf25b07735d3c5d7f68d77d6f74f869545c6941cec3cc317ef": {
+          "count": 1,
+          "path": ".github/workflows/e2e.yml",
+          "rationale": "sidekick-service-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "alertmanager"
+            },
+            {
+              "Key": "services"
+            },
+            {
+              "Key": "alertmanager"
+            },
+            {
+              "Key": "image"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "729f8b0af4e15d9318ff6a4d5015e016fbad25eef38039f61efa0746ceaacbf0": {
+          "count": 1,
+          "path": ".github/workflows/e2e.yml",
+          "rationale": "sidekick-service-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "loki"
+            },
+            {
+              "Key": "services"
+            },
+            {
+              "Key": "loki"
+            },
+            {
+              "Key": "image"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "9e410752f52a9587250eb289da3dcc29669fcdbfc31ba4b21486920a39583e6d": {
+          "count": 1,
+          "path": ".github/workflows/e2e.yml",
+          "rationale": "sidekick-service-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "postgres"
+            },
+            {
+              "Key": "services"
+            },
+            {
+              "Key": "postgres"
+            },
+            {
+              "Key": "image"
+            }
+          ],
+          "rule": "unpinned-images"
+        }
+      },
+      "lint_baseline": "886e46014dd262dda104f8e39d3e84bf99a65b6a",
+      "local_actions": {},
+      "workflows": {
+        ".github/workflows/build-image.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "build-image": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "7b64613ae0e1f5ab689b22d44ee32acb9f410790e597e053ec4e87a002596f42"
+        },
+        ".github/workflows/build.yml": {
+          "cache": {
+            "$workflow": {
+              "push": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "push",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "build-snapshot": {
+              "contents": "read",
+              "id-token": "write"
+            },
+            "checks": {
+              "contents": "read"
+            },
+            "lint": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "bbe66fc926a5c1ad314c30854af4fca04ef9fe933305d8db8e2236a185e9b891",
+          "writes": {
+            "build-snapshot": {
+              "id-token": "Authenticate to Docker Hub and sign image digests with Cosign."
+            }
+          }
+        },
+        ".github/workflows/chart.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "chart-testing": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "c45b2e05895c028044aaa55e0286a439adb67d88963044803b1e261a4949f1dd"
+        },
+        ".github/workflows/e2e.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write",
+              "workflow_call": "read",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push",
+            "workflow_call",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "alertmanager": {
+              "contents": "read"
+            },
+            "aws": {
+              "contents": "read"
+            },
+            "elasticsearch": {
+              "contents": "read"
+            },
+            "gcppubsub": {
+              "contents": "read"
+            },
+            "kafka": {
+              "contents": "read"
+            },
+            "loki": {
+              "contents": "read"
+            },
+            "otlp": {
+              "contents": "read"
+            },
+            "policyreport": {
+              "contents": "read"
+            },
+            "postgres": {
+              "contents": "read"
+            },
+            "redis": {
+              "contents": "read"
+            },
+            "self-contained": {
+              "contents": "read"
+            },
+            "smtp": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "ccde3e595ff803d01aa879d5454c0465107ec47fa3096f4748ddbceae3976040"
+        },
+        ".github/workflows/lint.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "workflow_call": "read",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "workflow_call",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "actionlint": {
+              "contents": "read"
+            },
+            "go-mod": {
+              "contents": "read"
+            },
+            "golangci": {
+              "contents": "read"
+            },
+            "govulncheck": {
+              "contents": "read"
+            },
+            "ui-lint": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "9147993ce24bbd5a926e3c8d6bc61acdae421b791bac16048b74d1cadf888eb1"
+        },
+        ".github/workflows/release.yml": {
+          "cache": {
+            "$workflow": {
+              "push": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "push",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "checks": {
+              "contents": "read"
+            },
+            "e2e": {
+              "contents": "read"
+            },
+            "lint": {
+              "contents": "read"
+            },
+            "provenance": {
+              "actions": "read",
+              "contents": "write",
+              "id-token": "write"
+            },
+            "release": {
+              "contents": "write",
+              "id-token": "write"
+            },
+            "verify-provenance": {
+              "actions": "read"
+            }
+          },
+          "permissions": {},
+          "release_sha256": "58aa862cbe013cf68df253b884fb4480d505aa6364ee5aa57a32788ad6f5ef63",
+          "trigger_sha256": "843db9043e5590c14224ccea995aebf7e73779275364532472dbb49ef9a05487",
+          "writes": {
+            "provenance": {
+              "contents": "Attach the signed provenance to the GitHub release.",
+              "id-token": "Sign the SLSA provenance in the reusable generator."
+            },
+            "release": {
+              "contents": "Publish release assets or update release notes.",
+              "id-token": "Authenticate to Docker Hub and sign image digests with Cosign."
+            }
+          }
+        },
+        ".github/workflows/test.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "workflow_call": "read",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "workflow_call",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "unit-tests": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "9147993ce24bbd5a926e3c8d6bc61acdae421b791bac16048b74d1cadf888eb1"
+        }
+      }
+    },
+    "falcosecurity/libs": {
+      "lint_allowances": {
+        "06f02ad7021b448f6654c9e6d681ade90fcbbf6be6dee1977350f84ea8125bc6": {
+          "count": 1,
+          "path": ".github/workflows/driverkit.yml",
+          "rationale": "libs-build-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-drivers-arm64"
+            },
+            {
+              "Key": "container"
+            },
+            {
+              "Key": "image"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "0a71c415681064bb2ac5881410edca6cb731ea33339e5242188480ba2d64650d": {
+          "count": 1,
+          "path": ".github/workflows/release-body.yml",
+          "rationale": "libs-release-metadata",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "release-body-drivers"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 11
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "0b862a385838cddd0d0244487a2ec6f1c405220e8bfb101815fad65873bc1a82": {
+          "count": 1,
+          "path": ".github/workflows/release-body.yml",
+          "rationale": "libs-release-metadata",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "release-settings"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "1545020f30ba1f90ac291ab70a290bb7d0f086364b3721d381979f92fee820e7": {
+          "count": 1,
+          "path": ".github/workflows/create-comment-perf.yml",
+          "rationale": "libs-run-reporters",
+          "route": [
+            {
+              "Key": "on"
+            },
+            {
+              "Key": "workflow_run"
+            }
+          ],
+          "rule": "dangerous-triggers"
+        },
+        "2368e63032c6f1c1def21c45d3d1f63e332c6f584faa3885d4dce546b2f330c5": {
+          "count": 5,
+          "path": ".github/actions/install-zig/action.yml",
+          "rationale": "libs-install-inputs",
+          "route": [
+            {
+              "Key": "runs"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "github-env"
+        },
+        "2a599af28edc5c3dbef8f743ee0cf51177b46fc9423ac1e742d2c35d100d2fe0": {
+          "count": 1,
+          "path": ".github/workflows/e2e_ci.yml",
+          "rationale": "libs-cache",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-test-e2e"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 5
+            },
+            {
+              "Key": "uses"
+            }
+          ],
+          "rule": "cache-poisoning"
+        },
+        "2b19e55ae1b679bb811b04b52a933df55fe7c85326fb31a2aa6a2494f02b25cc": {
+          "count": 1,
+          "path": ".github/workflows/release-body.yml",
+          "rationale": "libs-release-metadata",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "release-body-libs"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 6
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "2cd08ba875014b20e64c44a6a8fcaf679f854bf29ee8de9bc12e97fbe6c36c20": {
+          "count": 1,
+          "path": ".github/workflows/latest-kernel.yml",
+          "rationale": "libs-kernel-badge",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "badge-latest-kernel"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        },
+        "3bb5a6fb5e54dc83355e8b5306cbd9e6d2f66ee6815a7cfa9db2ca8a4d996c37": {
+          "count": 1,
+          "path": ".github/workflows/test_coverage_ci.yml",
+          "rationale": "libs-coverage-token",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "unit-test-libsinsp-coverage"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        },
+        "435900d95a3aa27f96787be11243863b0504e9ea2f37b5143c3f80f5058e44a5": {
+          "count": 1,
+          "path": ".github/workflows/create-comment-kernel-testing.yml",
+          "rationale": "libs-run-reporters",
+          "route": [
+            {
+              "Key": "on"
+            },
+            {
+              "Key": "workflow_run"
+            }
+          ],
+          "rule": "dangerous-triggers"
+        },
+        "495add3e740af9538259239b78daa106669905d47828e9abb99828210bf90714": {
+          "count": 2,
+          "path": ".github/actions/install-bpftool/action.yml",
+          "rationale": "libs-install-inputs",
+          "route": [
+            {
+              "Key": "runs"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 1
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "50349695dcd4b621a04b2b7d1de0533fa3ca0f7b572a907ca1e8e73e6906196c": {
+          "count": 1,
+          "path": ".github/workflows/drivers_ci.yml",
+          "rationale": "libs-ppc-ssh",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "test-drivers-ppc64le"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        },
+        "51b8fd16ac186ce65413501e46fbaf86d36377bad7fabb5380f64f348c9e91d4": {
+          "count": 1,
+          "path": ".github/actions/install-bpftool/action.yml",
+          "rationale": "libs-install-inputs",
+          "route": [
+            {
+              "Key": "runs"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 0
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "7679befc5b13bf0b58ae59d903aa49bc560847a6cdcfc58e44f4f4b1eb95b2d5": {
+          "count": 1,
+          "path": ".github/workflows/drivers_ci.yml",
+          "rationale": "libs-build-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-modern-bpf-skeleton"
+            },
+            {
+              "Key": "container"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "7b8d03cd97a305c66021403b2adf92183fe2bb7a07c26cba18fc5cf82d8bc86f": {
+          "count": 1,
+          "path": ".github/workflows/perf.yml",
+          "rationale": "libs-performance-runners",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "perf-libs-linux-amd64"
+            },
+            {
+              "Key": "runs-on"
+            }
+          ],
+          "rule": "self-hosted-runner"
+        },
+        "7ca1a0eccd10f849d0e0cf7f43c2bcb159719024d551a73c6ba20f67dd4092a3": {
+          "count": 1,
+          "path": ".github/actions/install-cmake/action.yml",
+          "rationale": "libs-install-inputs",
+          "route": [
+            {
+              "Key": "runs"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 0
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "8d454e11f38689b12530bc2647aac8201caf8362f00c9da78004291feaa082db": {
+          "count": 1,
+          "path": ".github/workflows/pages.yml",
+          "rationale": "libs-performance-runners",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "perf-libs-master"
+            },
+            {
+              "Key": "runs-on"
+            }
+          ],
+          "rule": "self-hosted-runner"
+        },
+        "9b09e21fb112c57d7f07c1b6c994719a932647fc43384bcc172b6ae9ca37d9ec": {
+          "count": 1,
+          "path": ".github/actions/install-bpftool/action.yml",
+          "rationale": "libs-install-inputs",
+          "route": [
+            {
+              "Key": "runs"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "b125cdbee8ff029e9853b6874476dcc7d778ef5b4deed5977f44e4a1767359d9": {
+          "count": 1,
+          "path": ".github/workflows/ci.yml",
+          "rationale": "libs-build-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-libs-linux"
+            },
+            {
+              "Key": "container"
+            },
+            {
+              "Key": "image"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "bc020110156a0bd4cccc0a222b22a3c8a8de9970d59d831589a348684bfbc0eb": {
+          "count": 1,
+          "path": ".github/workflows/reusable_kernel_tests.yaml",
+          "rationale": "libs-kernel-runner",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "test-kernels"
+            },
+            {
+              "Key": "runs-on"
+            }
+          ],
+          "rule": "self-hosted-runner"
+        },
+        "becb8c07bc970d96248f6b5a6561cfcf903f060aeaf6c037cc8da5d059498d78": {
+          "count": 2,
+          "path": ".github/actions/install-zig/action.yml",
+          "rationale": "libs-install-inputs",
+          "route": [
+            {
+              "Key": "runs"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 2
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "c084e09a3c8b400d77f91eb3a7849bf3c531810791b333d139b1a347fb8327c3": {
+          "count": 1,
+          "path": ".github/workflows/drivers_ci.yml",
+          "rationale": "libs-ppc-ssh",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "test-drivers-ppc64le"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        },
+        "cc63d3e789235b48db0c00e2462c9bb864285b61fe94b9f52562f43c5c6e35c7": {
+          "count": 1,
+          "path": ".github/workflows/driverkit.yml",
+          "rationale": "libs-build-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-drivers"
+            },
+            {
+              "Key": "container"
+            },
+            {
+              "Key": "image"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "cd262a03249f5f58651cfd2c5b5e987b17aa26c19b996e92b215d618df20668d": {
+          "count": 2,
+          "path": ".github/workflows/latest-kernel.yml",
+          "rationale": "libs-kernel-input",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "compute-latest-version"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 1
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "e733cb99fa807dc092d563efc12cd5782b889ece87ac397acdcd0e993320a33c": {
+          "count": 1,
+          "path": ".github/workflows/ci.yml",
+          "rationale": "libs-build-images",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "build-libs-linux-amd64-static"
+            },
+            {
+              "Key": "container"
+            },
+            {
+              "Key": "image"
+            }
+          ],
+          "rule": "unpinned-images"
+        },
+        "f244bfa6164795501aa2f5d06d9859373505929eeabd2cb821d816fc52dddc85": {
+          "count": 1,
+          "path": ".github/actions/install-zig/action.yml",
+          "rationale": "libs-install-inputs",
+          "route": [
+            {
+              "Key": "runs"
+            },
+            {
+              "Key": "steps"
+            },
+            {
+              "Index": 1
+            },
+            {
+              "Key": "run"
+            }
+          ],
+          "rule": "template-injection"
+        },
+        "f92984f5ab4811f27cc379b7cca246d459923c6ba39edf2f3ea7bba59d60b72c": {
+          "count": 1,
+          "path": ".github/workflows/drivers_ci.yml",
+          "rationale": "libs-ppc-ssh",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "test-drivers-ppc64le"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        },
+        "fe4350390759fee56414481dee0ebb0ccc993b9de7df69891582521bfffc618c": {
+          "count": 1,
+          "path": ".github/workflows/drivers_ci.yml",
+          "rationale": "libs-ppc-ssh",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "test-drivers-ppc64le"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        }
+      },
+      "lint_baseline": "01ead8298b572d9a7c1186c9e6d6e1926690c3c9",
+      "local_actions": {
+        ".github/actions/composite-perf/action.yml": "75c870d18c0869fa0452d47f60f7a8a2d6a6873fbeb7732c80f9323baf7c21b3",
+        ".github/actions/install-bpftool/action.yml": "c0e1de8deb379d95e90b6229ed1eee594431d0d948ee0989e5a7d439c43560e2",
+        ".github/actions/install-cmake/action.yml": "9890c2ecf38d7743f757e79108e15f182581a1eb85b0e873c3ca5287617f9ed5",
+        ".github/actions/install-zig/action.yml": "9fcb537566fa6cb56d308200c87dd58cf3d217350664f72dc47b4cdd669f8782"
+      },
+      "workflows": {
+        ".github/workflows/bpfcompat-compatibility.yml": {
+          "cache": {
+            "$workflow": {
+              "schedule": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "schedule",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "modern-bpf-matrix": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "ea9406b6b292dbd6b48d14159b839d4f1d98fdadbf9b787237e46f04f2b6ecae"
+        },
+        ".github/workflows/ci.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "build-libs-clang": {
+              "contents": "read"
+            },
+            "build-libs-emscripten": {
+              "contents": "read"
+            },
+            "build-libs-linux": {
+              "contents": "read"
+            },
+            "build-libs-linux-amd64-cross-arm64": {
+              "contents": "read"
+            },
+            "build-libs-linux-amd64-static": {
+              "contents": "read"
+            },
+            "build-libs-others-amd64": {
+              "contents": "read"
+            },
+            "build-shared-libs-linux-amd64": {
+              "contents": "read"
+            },
+            "build-shared-libs-macos-amd64": {
+              "contents": "read"
+            },
+            "libscap-fuzz-smoke": {
+              "contents": "read"
+            },
+            "run-e2e-tests-amd64": {
+              "contents": "read"
+            },
+            "test-libs-static": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "c646d92c6107eced0f683e7a6638e60369dd30f2e2b9d72a99aa95ef7c03e7b5"
+        },
+        ".github/workflows/create-comment-kernel-testing.yml": {
+          "cache": {
+            "$workflow": {
+              "workflow_run": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_run"
+          ],
+          "jobs": {
+            "upload": {
+              "actions": "read",
+              "pull-requests": "write"
+            }
+          },
+          "permissions": {},
+          "privileged_sha256": "2684d5e83ce1936cec951e6f0d2529db48cd8a2046fb0e6898f54a8b9cad79b2",
+          "trigger_sha256": "a478dc19866fb14506c98f41c7bbc463beb7fb6f7cb45c8c37bd13e758fbf9d5",
+          "writes": {
+            "upload": {
+              "pull-requests": "Create or update the result comment on its pull request."
+            }
+          }
+        },
+        ".github/workflows/create-comment-perf.yml": {
+          "cache": {
+            "$workflow": {
+              "workflow_run": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_run"
+          ],
+          "jobs": {
+            "upload": {
+              "actions": "read",
+              "pull-requests": "write"
+            }
+          },
+          "permissions": {},
+          "privileged_sha256": "4d4e80420391464109adcd3ba019068c4413ab27650d925bf720d92d27118d6e",
+          "trigger_sha256": "662390d1dd2b1d2df053346ce7ce5d051c6f4c9a72453697476a70c140c532e9",
+          "writes": {
+            "upload": {
+              "pull-requests": "Create or update the result comment on its pull request."
+            }
+          }
+        },
+        ".github/workflows/driver-api-version.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request_target": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request_target"
+          ],
+          "jobs": {
+            "driver-api": {
+              "pull-requests": "write"
+            },
+            "paths-filter": {
+              "pull-requests": "read"
+            }
+          },
+          "metadata_sha256": "6b4ee014dfe2e2c5ba05ca7042e6340bb8d83c454b1241a3a5ece8bd0cf9ce41",
+          "permissions": {},
+          "trigger_sha256": "0aef2906b1b97dbd0bd37267a9e2cfca9e2632a0fd4db4c61178848d129de603",
+          "writes": {
+            "driver-api": {
+              "pull-requests": "Create or update the result comment on its pull request."
+            }
+          }
+        },
+        ".github/workflows/driver-schema-version.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request_target": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request_target"
+          ],
+          "jobs": {
+            "driver-schema": {
+              "pull-requests": "write"
+            },
+            "paths-filter": {
+              "pull-requests": "read"
+            }
+          },
+          "metadata_sha256": "0ee4745bec9f449f804f676a2b832957feb3eacddb6d7d667fd60c0405ab3ba0",
+          "permissions": {},
+          "trigger_sha256": "2e6191337847c3e93e1a1d1f218fe7c57dc32bc59e0d07ee4d4e6ca0228992ee",
+          "writes": {
+            "driver-schema": {
+              "pull-requests": "Create or update the result comment on its pull request."
+            }
+          }
+        },
+        ".github/workflows/driverkit.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "build-drivers": {},
+            "build-drivers-arm64": {}
+          },
+          "permissions": {},
+          "trigger_sha256": "e317f3b50308647e456d31f606f85a6191c0b986c117aabd45c23a4785540021"
+        },
+        ".github/workflows/drivers_ci.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "build-drivers-s390x": {
+              "contents": "read"
+            },
+            "build-matrix-for-build-scap-open-w-zig": {},
+            "build-modern-bpf-skeleton": {
+              "contents": "read"
+            },
+            "build-scap-open-w-extern-bpf-skeleton": {
+              "contents": "read"
+            },
+            "build-scap-open-w-zig": {
+              "contents": "read"
+            },
+            "kernel-tests-dev": {},
+            "kernel-tests-pr-info-upload": {},
+            "paths-filter": {
+              "contents": "read",
+              "pull-requests": "read"
+            },
+            "test-drivers": {
+              "contents": "read"
+            },
+            "test-drivers-ppc64le": {},
+            "test-scap": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "privileged_sha256": "8eb94ee50bffb2235b746170b83a9007f0d4a4a42e0674b9660f89ebd776464f",
+          "trigger_sha256": "c646d92c6107eced0f683e7a6638e60369dd30f2e2b9d72a99aa95ef7c03e7b5"
+        },
+        ".github/workflows/e2e_ci.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "build-test-e2e": {
+              "contents": "read"
+            },
+            "test-e2e": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "e24f86d93a44b649a198a0b5ee57d1e3c2c6e52e06aca5f2ab2109395a60dde3"
+        },
+        ".github/workflows/format.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push"
+          ],
+          "jobs": {
+            "format": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "e14122585ffa598ea3e35f625b6e712ad4130f85ee8d4256c3c73a03ce989e4a"
+        },
+        ".github/workflows/latest-kernel.yml": {
+          "cache": {
+            "$workflow": {
+              "schedule": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "schedule",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "badge-latest-kernel": {},
+            "build-latest-kernel-amd64": {
+              "contents": "read"
+            },
+            "build-latest-kernel-arm64": {
+              "contents": "read"
+            },
+            "compute-latest-version": {}
+          },
+          "permissions": {},
+          "trigger_sha256": "3c3abe568446d43bb5663443d2fafbdb4206f30d25a8c9d1638cdffa459556f2"
+        },
+        ".github/workflows/pages.yml": {
+          "cache": {
+            "$workflow": {
+              "push": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "push"
+          ],
+          "jobs": {
+            "deploy-pages": {
+              "contents": "read",
+              "id-token": "write",
+              "pages": "write"
+            },
+            "kernel-tests-master": {},
+            "perf-libs-master": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "315646785f06cc5775baeeb415189918ed1c6fa7eb3766233ce4d1d7b6ea2d45",
+          "writes": {
+            "deploy-pages": {
+              "id-token": "Authenticate the Pages deployment.",
+              "pages": "Deploy the generated documentation artifact to GitHub Pages."
+            }
+          }
+        },
+        ".github/workflows/perf.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "perf-libs-linux-amd64": {
+              "actions": "read",
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "a669ddc4041e4873ecfb30729aab2edc72f0aa76180f5143d7749b776856a6c3"
+        },
+        ".github/workflows/release-body.yml": {
+          "cache": {
+            "$workflow": {
+              "release": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "release"
+          ],
+          "jobs": {
+            "kernel-tests-release": {},
+            "release-body-drivers": {
+              "contents": "write",
+              "pull-requests": "read"
+            },
+            "release-body-libs": {
+              "contents": "write",
+              "pull-requests": "read"
+            },
+            "release-settings": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "851eadee2e54a290164a642efaf1df2c26e6697be4388fbca16d77aad46e6085",
+          "writes": {
+            "release-body-drivers": {
+              "contents": "Publish release assets or update release notes."
+            },
+            "release-body-libs": {
+              "contents": "Publish release assets or update release notes."
+            }
+          }
+        },
+        ".github/workflows/reusable_e2e_tests.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "test-e2e": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "1d30ce3f4a65027ad0f60d95ea976e2d1cc671cd627e026c2b3cf5ec5340a509"
+        },
+        ".github/workflows/reusable_kernel_tests.yaml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "test-kernels": {}
+          },
+          "permissions": {},
+          "trigger_sha256": "f1bc670e5136dd8873e23ef5bdf08d118efc2a056049f5901a7ba32596d6b291"
+        },
+        ".github/workflows/semgrep_checks.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "absolute-include-paths": {
+              "contents": "read"
+            },
+            "insecure-api": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "28333fc27dcb263bcc496ed5f0ffb1184a1028d65e40307c42b1df6200acd46a"
+        },
+        ".github/workflows/test_coverage_ci.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push"
+          ],
+          "jobs": {
+            "unit-test-libsinsp-coverage": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "privileged_sha256": "2b0b55b4ace27c1441736ad1ccae051accdcd99582935a706eb12869ca06f541",
+          "trigger_sha256": "0a761462e7c6ce733735a2d10a2d727a929a469390a6ec4a487cc2077d1d18fe"
+        },
+        ".github/workflows/update-syscalls.yml": {
+          "cache": {
+            "$workflow": {
+              "schedule": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "schedule",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "update-syscalls": {
+              "contents": "write",
+              "pull-requests": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "0e842f57aa544b60d0741f6ad8cdd58bbb35649486cbdc52c6659420fc50d9c1",
+          "writes": {
+            "update-syscalls": {
+              "contents": "Push the commit on the dependency bump branch.",
+              "pull-requests": "Open or update the dependency bump PR."
+            }
+          }
+        }
+      }
+    },
+    "falcosecurity/test-infra": {
+      "lint_allowances": {
+        "4b64058135b383dc1f0a5cdaada31c502b61af74456418e4145cfd0d39348afc": {
+          "count": 1,
+          "path": ".github/workflows/prow-autobump.yml",
+          "rationale": "test-infra-autobump-credential",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "propose-update"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        },
+        "5a35c5a8abb0b199ebc18949b0efa55443a207141198fa635d916f860653bf63": {
+          "count": 1,
+          "path": ".github/workflows/prow.yml",
+          "rationale": "test-infra-prow-credentials",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "deploy-terraform-prow"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        },
+        "613214f354ab7f44916c254ed8e6223a0a42166f9d02b4d0f10b9e37e0ea1ed1": {
+          "count": 1,
+          "path": ".github/workflows/prow.yml",
+          "rationale": "test-infra-prow-credentials",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "deploy-terraform-prow"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        },
+        "8cc8ed6a7e07ce6bfddf7ef734d924b4c78f5cd536a8c6b8a4b87a966e2ef064": {
+          "count": 1,
+          "path": ".github/workflows/prow.yml",
+          "rationale": "test-infra-prow-credentials",
+          "route": [
+            {
+              "Key": "jobs"
+            },
+            {
+              "Key": "deploy-terraform-prow"
+            }
+          ],
+          "rule": "secrets-outside-env"
+        }
+      },
+      "lint_baseline": "b2dc98435020add6d9fb0721c353c91d0e42e5a0",
+      "local_actions": {},
+      "workflows": {
+        ".github/workflows/argocd.yml": {
+          "cache": {
+            "$workflow": {
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "deploy-argocd": {
+              "contents": "read",
+              "id-token": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "3ab2500fd60330e844f2e8d27176e1f276bee65c174a5438a9b1626ffaca93f6",
+          "writes": {
+            "deploy-argocd": {
+              "id-token": "Federate to AWS for Argo CD deployment on master."
+            }
+          }
+        },
+        ".github/workflows/automation-images.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "automation-images-validation": {},
+            "build": {
+              "contents": "read"
+            },
+            "changes": {
+              "contents": "read"
+            },
+            "publish": {
+              "contents": "read",
+              "packages": "write"
+            }
+          },
+          "permissions": {
+            "contents": "read"
+          },
+          "privileged_sha256": "b6c431e66c9bb13ae5f55a3551380cf929c498d2fe007b1fa33145ea33e43967",
+          "trigger_sha256": "10cad5c6401e9fd2171e932242f119c99019eed606309f5448d779997a1aebad",
+          "writes": {
+            "publish": {
+              "packages": "Push automation images to GHCR."
+            }
+          }
+        },
+        ".github/workflows/ci-aws.yml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "jobs-checker": {
+              "contents": "read"
+            },
+            "manifests": {
+              "contents": "read"
+            },
+            "scan-terraform": {
+              "contents": "read"
+            }
+          },
+          "permissions": {
+            "contents": "read"
+          },
+          "trigger_sha256": "b330daaa4d2477d9c0499a39f90f552ca7070fbf239b3b17703acfafb1400e9a"
+        },
+        ".github/workflows/ci-oci.yml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "autobump-config": {
+              "contents": "read"
+            },
+            "jobs-checker": {
+              "contents": "read"
+            },
+            "manifests": {
+              "contents": "read"
+            },
+            "scan-terraform": {
+              "contents": "read"
+            },
+            "terraform": {
+              "contents": "read"
+            }
+          },
+          "permissions": {
+            "contents": "read"
+          },
+          "trigger_sha256": "b330daaa4d2477d9c0499a39f90f552ca7070fbf239b3b17703acfafb1400e9a"
+        },
+        ".github/workflows/ci.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "aws": {
+              "contents": "read"
+            },
+            "changes": {
+              "contents": "read"
+            },
+            "manifests-validation": {},
+            "oci": {
+              "contents": "read"
+            }
+          },
+          "permissions": {
+            "contents": "read"
+          },
+          "trigger_sha256": "7b64613ae0e1f5ab689b22d44ee32acb9f410790e597e053ec4e87a002596f42"
+        },
+        ".github/workflows/cluster-maintenance.yml": {
+          "cache": {
+            "$workflow": {
+              "schedule": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "schedule",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "remind": {
+              "issues": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "8dc08427c2986d43050b3ee67554246e7eb27a4d03020b1c31bc1ac94de64d90",
+          "writes": {
+            "remind": {
+              "issues": "File or refresh maintenance reminders."
+            }
+          }
+        },
+        ".github/workflows/prow-autobump.yml": {
+          "cache": {
+            "$workflow": {
+              "schedule": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "schedule",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "propose-update": {}
+          },
+          "permissions": {
+            "contents": "read"
+          },
+          "trigger_sha256": "ff42b7fdcf1a585af15f90653f9451e6ff886be70a629d0b1befe79a17923743"
+        },
+        ".github/workflows/prow.yml": {
+          "cache": {
+            "$workflow": {
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "deploy-terraform-prow": {
+              "contents": "read",
+              "id-token": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "3ab2500fd60330e844f2e8d27176e1f276bee65c174a5438a9b1626ffaca93f6",
+          "writes": {
+            "deploy-terraform-prow": {
+              "id-token": "Federate to AWS for Prow deployment on master."
+            }
+          }
+        },
+        ".github/workflows/terraform-apply.yml": {
+          "cache": {
+            "$workflow": {
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "plan": {
+              "contents": "read",
+              "id-token": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "3ab2500fd60330e844f2e8d27176e1f276bee65c174a5438a9b1626ffaca93f6",
+          "writes": {
+            "plan": {
+              "id-token": "Federate to AWS for Terraform deployment on master."
+            }
+          }
+        },
+        ".github/workflows/terraform-oci-validate.yml": {
+          "cache": {
+            "$workflow": {
+              "workflow_call": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "workflow_call"
+          ],
+          "jobs": {
+            "helpers": {
+              "contents": "read"
+            },
+            "terraform": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "b330daaa4d2477d9c0499a39f90f552ca7070fbf239b3b17703acfafb1400e9a"
+        },
+        ".github/workflows/terraform-oci.yml": {
+          "cache": {
+            "$workflow": {
+              "push": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "push",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "apply": {
+              "actions": "read",
+              "contents": "read",
+              "id-token": "write",
+              "pull-requests": "read"
+            },
+            "plan": {
+              "actions": "read",
+              "contents": "read",
+              "id-token": "write",
+              "pull-requests": "read"
+            },
+            "preflight": {
+              "actions": "read",
+              "contents": "read",
+              "pull-requests": "read"
+            },
+            "production-plan": {
+              "actions": "read",
+              "contents": "read",
+              "id-token": "write"
+            },
+            "receipt": {
+              "actions": "read",
+              "contents": "read",
+              "pull-requests": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "87c3f9d04c886f91704b8c6ab3ccc86ad8520ae225e885f1b4ac7cbb1bee7a23",
+          "writes": {
+            "apply": {
+              "id-token": "Federate to the OCI apply identity after independent approval."
+            },
+            "plan": {
+              "id-token": "Federate to the scoped OCI plan identity for a reviewed PR plan."
+            },
+            "production-plan": {
+              "id-token": "Federate to the scoped OCI plan identity for the protected push plan."
+            },
+            "receipt": {
+              "pull-requests": "Publish the immutable plan receipt on the reviewed pull request."
+            }
+          }
+        },
+        ".github/workflows/terraform-plan.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "plan": {
+              "contents": "read",
+              "id-token": "write",
+              "pull-requests": "write"
+            }
+          },
+          "permissions": {},
+          "privileged_sha256": "820761ec00780f49af55e58007798fff1d789fba0eda771106b3dab7273c6def",
+          "trigger_sha256": "a682d3a017ab76469f56bb82b8807ea420568dcc86facaf0f5ac7dbfd5b5ed77",
+          "writes": {
+            "plan": {
+              "id-token": "Federate to the AWS reader for Terraform planning.",
+              "pull-requests": "Post the AWS plan result to the current PR."
+            }
+          }
+        },
+        ".github/workflows/update-dbg-image.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "write",
+              "push": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request",
+            "push",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "build": {
+              "contents": "read"
+            },
+            "publish": {
+              "contents": "read",
+              "packages": "write"
+            }
+          },
+          "permissions": {
+            "contents": "read"
+          },
+          "privileged_sha256": "79efa8ea5c1b9ef24fedb482785ad0b4f4ef9ff99efdf5ed5dc8ca3009fb9359",
+          "trigger_sha256": "2d5245a317d2527fc80ea583539b020d309a59abb5e6b867939c321e64054da1",
+          "writes": {
+            "publish": {
+              "packages": "Push the Drivers Build Grid image to GHCR."
+            }
+          }
+        },
+        ".github/workflows/update-drivers-website.yml": {
+          "cache": {
+            "$workflow": {
+              "schedule": "write",
+              "workflow_dispatch": "write"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "schedule",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "update-drivers-website": {
+              "contents": "read",
+              "id-token": "write"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "691f1cabbad19e826ae18a7555df357f6331fbfe9809a7ad7a6ab09a381bf4b7",
+          "writes": {
+            "update-drivers-website": {
+              "id-token": "Federate to AWS to publish the driver index to S3."
+            }
+          }
+        },
+        ".github/workflows/workflow-policy.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request": "none"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request"
+          ],
+          "jobs": {
+            "managed-chart-policy": {
+              "contents": "read",
+              "pull-requests": "read"
+            },
+            "oci-plan-admission": {
+              "actions": "read",
+              "contents": "read",
+              "pull-requests": "read"
+            },
+            "source": {},
+            "workflow-policy": {
+              "contents": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "5f7ccc078badec4decdf740d156ac651595cf6f40f29d31f7b9e083554b263de"
+        }
+      }
+    }
+  }
+}

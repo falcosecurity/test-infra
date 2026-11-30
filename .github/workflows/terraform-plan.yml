@@ -15,6 +15,8 @@ defaults:
 env:
   tf_actions_working_dir: config/clusters/aws
 
+permissions: {}
+
 jobs:
   plan:
     permissions:
@@ -50,7 +52,7 @@ jobs:
 
     - name: Run Terrascan
       id: terrascan
-      uses: tenable/terrascan-action@v1.4.1
+      uses: tenable/terrascan-action@3a6e87da8e244513bd77b631e624552643f794c6 # v1.4.1
       with:
         iac_type: terraform
         iac_version: v14
@@ -66,6 +68,11 @@ jobs:
       uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
       if: github.event_name == 'pull_request'
       env:
+        FORMAT_OUTCOME: ${{ steps.fmt.outcome }}
+        INIT_OUTCOME: ${{ steps.init.outcome }}
+        VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+        VALIDATION: ${{ steps.validate.outputs.stdout }}
+        PLAN_OUTCOME: ${{ steps.plan.outcome }}
         PLAN: "terraform\n${{ steps.plan.outputs.stdout }}"
       with:
         github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -81,18 +88,18 @@ jobs:
           })
     
           // 2. Prepare format of the comment
-          const output = `#### Terraform Format and Style 🖌\`${{ steps.fmt.outcome }}\`
-          #### Terraform Initialization ⚙️\`${{ steps.init.outcome }}\`
-          #### Terraform Validation 🤖\`${{ steps.validate.outcome }}\`
+          const output = `#### Terraform Format and Style 🖌\`${process.env.FORMAT_OUTCOME}\`
+          #### Terraform Initialization ⚙️\`${process.env.INIT_OUTCOME}\`
+          #### Terraform Validation 🤖\`${process.env.VALIDATE_OUTCOME}\`
           <details><summary>Validation Output</summary>
     
           \`\`\`\n
-          ${{ steps.validate.outputs.stdout }}
+          ${process.env.VALIDATION}
           \`\`\`
     
           </details>
     
-          #### Terraform Plan 📖\`${{ steps.plan.outcome }}\`
+          #### Terraform Plan 📖\`${process.env.PLAN_OUTCOME}\`
     
           <details><summary>Show Plan</summary>
     
@@ -102,7 +109,7 @@ jobs:
     
           </details>
     
-          *Pusher: @${{ github.actor }}, Action: \`${{ github.event_name }}\`, Working Directory: \`${{ env.tf_actions_working_dir }}\`, Workflow: \`${{ github.workflow }}\`*`;
+          *Pusher: @${context.actor}, Action: \`${context.eventName}\`, Working Directory: \`${process.env.tf_actions_working_dir}\`, Workflow: \`${context.workflow}\`*`;
     
           // 3. If we have a comment, update it, otherwise create a new one
           if (botComment) {
