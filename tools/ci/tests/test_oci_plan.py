@@ -1071,7 +1071,7 @@ class SummaryTest(unittest.TestCase):
         if code == 0:
             with open(out, encoding="utf-8") as handle:
                 summary = json.load(handle)
-        return code, summary, text
+        return code, summary, published
 
     def test_summary_counts_and_redacts(self):
         plan = {"resource_changes": [
@@ -1108,7 +1108,24 @@ class SummaryTest(unittest.TestCase):
         code, _, text = self.summarize(changed, expect=digest)
         self.assertEqual(code, 1)
         self.assertIn("differs from the approved summary", text)
-        self.assertEqual(self.summarize({"resource_changes": []}, expect=digest)[0], 1, "no changes any more")
+        self.assertEqual(self.summarize({"resource_changes": []}, expect=digest)[0], 1, "no resource changes any more")
+
+    def test_summary_labels_output_only_plan_without_publishing_outputs(self):
+        plan = {
+            "resource_changes": [],
+            "output_changes": {
+                f"{self.SENTINEL}-name": {
+                    "actions": ["update"], "before": f"{self.SENTINEL}-old", "after": f"{self.SENTINEL}-new",
+                },
+            },
+        }
+        code, summary, published = self.summarize(plan)
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["resources"], [])
+        description = "No resource creates, updates, deletes or replacements."
+        self.assertEqual(published.count(description), 2, "the public log and job summary both label the counts")
+        self.assertTrue(oci_plan.summary_markdown(summary).startswith(description + "\n"))
+        self.assertNotIn("no changes", published.lower())
 
     def test_unrecognized_plans_hold(self):
         cases = {
