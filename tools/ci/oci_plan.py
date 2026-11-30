@@ -47,7 +47,6 @@ REQUEST_ENVIRONMENTS = {
     "approve": (ADMISSION_ENVIRONMENT,),
     "deploy": ("oci-terraform-plan", "oci-terraform-apply"),
 }
-MAX_REQUESTS = 20
 # The only reviewer allowed to release either environment: test-infra-maintainers.
 ENVIRONMENT_REVIEWERS = [("Team", 4123713)]
 ENVIRONMENT_RULES = {"branch_policy", "required_reviewers", "wait_timer"}
@@ -65,6 +64,8 @@ PR_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 RUN_ID_RE = re.compile(r"^[1-9][0-9]{0,18}$")
 ATTEMPT_RE = re.compile(r"^[1-9][0-9]{0,4}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+# GitHub App identities (for example dependabot[bot]) may author PRs, never approve.
+BOT_LOGIN_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,33})\[bot\]$")
 
 # Classification of the immutable diff between master and the PR merge tree.
 # Markdown under the OCI stack is documentation; everything else there is
@@ -453,7 +454,7 @@ class Checks:
 
     def independent_approvals(self, pr, reviews, approvers, head):
         """Current-head APPROVED reviews by eligible approvers other than the author."""
-        author = (pr.get("user") or {}).get("login", "").lower()
+        author = need_login(pr.get("user"), "PR author", allow_bot=True)
         latest = self.latest_decisions(reviews)
         result = []
         for review in reviews:
@@ -567,32 +568,46 @@ class Decision:
         self.admitted, self.scope, self.reason = admitted, scope, reason
 
 
-def need_login(user, what):
-    """A present, well-formed GitHub login, lower-cased; missing identity holds the PR."""
-    login = (user or {}).get("login") if isinstance(user, dict) else None
-    if not isinstance(login, str) or not LOGIN_RE.match(login):
-        raise Incomplete(f"Missing or invalid {what} identity")
-    return login.lower()
+def need_login(user, what, allow_bot=False):
+    """A present, well-formed GitHub login, lower-cased; missing identity holds the PR.
+
+    Only an author may be a GitHub App bot (type Bot, login ending in [bot]);
+    dispatchers and approvers must be user accounts."""
+    login = user.get("login") if isinstance(user, dict) else None
+    if isinstance(login, str) and LOGIN_RE.match(login) and user.get("type", "User") == "User":
+        return login.lower()
+    if allow_bot and isinstance(login, str) and BOT_LOGIN_RE.match(login) and user.get("type") == "Bot":
+        return login
+    raise Incomplete(f"Missing or invalid {what} identity")
 
 
-def request_runs(gh, repo, pr_number, head):
-    """Completed-or-not dispatch requests for this PR head, newest first (bounded)."""
-    titles = {run_title(kind, pr_number, head) for kind in REQUEST_KINDS}
+def request_runs(gh, repo, titles):
+    """Dispatch runs of the OCI workflow whose title is one of `titles` (bounded scan)."""
     runs = gh.paginate(f"/repos/{repo}/actions/workflows/terraform-oci.yml/runs",
                        {"event": "workflow_dispatch", "branch": BRANCH}, key="workflow_runs", limit=10)
-    return [r for r in runs if r.get("display_title") in titles][:MAX_REQUESTS]
+    return [r for r in runs if r.get("display_title") in titles]
 
 
 def decisive_run(gh, repo, pr_number, head, scope):
-    """The newest request that could admit the change: plans for platform changes."""
+    """The newest eligible request for this PR head, by workflow run number.
+
+    Eligible: plan requests for platform changes, plan or approve requests for
+    privileged ones. run_number increases with each run of the workflow; the
+    run ID is only an identifier. A missing or repeated run number holds."""
     kinds = ("plan",) if scope == "platform" else REQUEST_KINDS
-    titles = {run_title(kind, pr_number, head) for kind in kinds}
-    runs = [r for r in request_runs(gh, repo, pr_number, head) if r.get("display_title") in titles]
+    runs = request_runs(gh, repo, {run_title(kind, pr_number, head) for kind in kinds})
     if not runs:
         return None
+    numbers = []
     for run in runs:
         need(str(run.get("id")), RUN_ID_RE, "run ID")
-    return max(runs, key=lambda r: int(r["id"]))
+        number = run.get("run_number")
+        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+            raise Incomplete(f"Run {run.get('id')} has no valid run number; the request order is unknown")
+        numbers.append(number)
+    if len(set(numbers)) != len(numbers):
+        raise Incomplete("Request runs share a run number; the request order is ambiguous")
+    return max(runs, key=lambda r: r["run_number"])
 
 
 def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_plan):
@@ -627,7 +642,8 @@ def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_p
     if not isinstance(approvals, list):
         raise Incomplete(f"Cannot read the approvals of run {run_id}")
     relevant = [a for a in approvals if any(e.get("name") == ADMISSION_ENVIRONMENT for e in a.get("environments") or [])]
-    excluded = {need_login(pr.get("user"), "PR author"), need_login(run.get("triggering_actor"), "run dispatcher")}
+    excluded = {need_login(pr.get("user"), "PR author", allow_bot=True),
+                need_login(run.get("triggering_actor"), "run dispatcher")}
     if not relevant or any(a.get("state") != "approved" for a in relevant):
         raise Refused(f"Run {run_id} has no {ADMISSION_ENVIRONMENT} approval, or a rejection")
     logins = {need_login(a.get("user"), "admission approver") for a in relevant}
@@ -863,7 +879,7 @@ def cmd_apply_approval(args, gh):
         if login and login != "web-flow":
             excluded.add(login.lower())
     for pull in gh.paginate(f"/repos/{args.repo}/commits/{sha}/pulls"):
-        excluded.add(need_login(pull.get("user"), "PR author"))
+        excluded.add(need_login(pull.get("user"), "PR author", allow_bot=True))
     approvals = gh.get(f"/repos/{args.repo}/actions/runs/{run_id}/approvals")
     if not isinstance(approvals, list):
         raise Incomplete("Cannot read the deployment approvals")

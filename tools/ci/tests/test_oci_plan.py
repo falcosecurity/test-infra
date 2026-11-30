@@ -190,7 +190,8 @@ def base_routes(server):
             "id": RUN, "path": oci_plan.WORKFLOW_PATH, "event": "workflow_dispatch",
             "head_branch": "master", "head_sha": MASTER, "status": "completed",
             "conclusion": "success", "run_attempt": ATTEMPT, "repository": {"full_name": REPO},
-            "display_title": f"OCI plan PR #7 at {HEAD}", "triggering_actor": {"login": "maintainer2"}},
+            "display_title": f"OCI plan PR #7 at {HEAD}", "run_number": 500,
+            "triggering_actor": {"login": "maintainer2", "type": "User"}},
         f"{R}/compare/{MASTER}...{MASTER}": {"status": "identical"},
         f"{R}/actions/runs/{RUN}/artifacts?name=oci-plan-receipt-{ATTEMPT}": {
             "artifacts": [{"id": 11, "name": f"oci-plan-receipt-{ATTEMPT}", "expired": False}]},
@@ -212,7 +213,7 @@ def base_routes(server):
         routes[f"{R}/environments/{name}/deployment-branch-policies"] = copy.deepcopy(branches)
     runs = routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
     runs["workflow_runs"] = [routes[f"{R}/actions/runs/{RUN}"],
-                             {"id": RUN - 900, "display_title": "OCI plan PR #7 at " + OLD}]
+                             {"id": RUN - 900, "run_number": 400, "display_title": "OCI plan PR #7 at " + OLD}]
     return routes
 
 
@@ -464,7 +465,7 @@ class AdmissionTest(FakeServerTest):
 
     def test_the_newest_plan_request_decides(self):
         newer = RUN + 5
-        base = dict(self.run_route(), id=newer)
+        base = dict(self.run_route(), id=newer, run_number=501)
         cases = {
             "in progress": (dict(base, status="in_progress", conclusion=None), [admission_approval()]),
             "failed": (dict(base, conclusion="failure"), [admission_approval()]),
@@ -479,14 +480,41 @@ class AdmissionTest(FakeServerTest):
                 self.assertEqual(self.admission(), 1, "an older approved plan does not admit")
                 self.assertIn("newest request", self.last_output)
 
+    def test_run_number_orders_requests_not_the_run_id(self):
+        # The approved plan has the larger number but a smaller ID than an older rejected plan.
+        older = dict(self.run_route(), id=RUN + 50, run_number=450)
+        self.runs_list()["workflow_runs"].append(older)
+        FakeGitHub.routes[f"{R}/actions/runs/{RUN + 50}/approvals"] = [admission_approval(state="rejected")]
+        self.assertEqual(self.admission(), 0, self.last_output)
+        self.assertIn(f"run {RUN}", self.last_output)
+        self.run_route()["run_number"] = 449
+        self.assertEqual(self.admission(), 1, "now the rejected plan is the newest")
+
+    def test_an_eligible_plan_behind_many_ineligible_requests(self):
+        approves = [dict(self.run_route(), id=RUN + 100 + i, run_number=600 + i,
+                         display_title=f"OCI approve PR #7 at {HEAD}") for i in range(25)]
+        self.runs_list()["workflow_runs"][:0] = approves
+        self.assertEqual(self.admission(), 0, self.last_output)
+
+    def test_incomplete_or_ambiguous_order_holds(self):
+        for name, value in (("missing", None), ("zero", 0), ("text", "501"), ("duplicate", 500)):
+            with self.subTest(name):
+                FakeGitHub.routes = base_routes(self.server)
+                newer = dict(self.run_route(), id=RUN + 5, run_number=value)
+                if value is None:
+                    newer.pop("run_number")
+                self.runs_list()["workflow_runs"].insert(0, newer)
+                self.assertEqual(self.admission(), 2, self.last_output)
+                self.assertIn("run number", self.last_output)
+
     def test_a_newer_approve_request_does_not_supersede_a_platform_plan(self):
-        self.runs_list()["workflow_runs"].insert(0, dict(self.run_route(), id=RUN + 5,
+        self.runs_list()["workflow_runs"].insert(0, dict(self.run_route(), id=RUN + 5, run_number=505,
                                                          display_title=f"OCI approve PR #7 at {HEAD}"))
         self.assertEqual(self.admission(), 0, self.last_output)
         self.assertIn(f"run {RUN}", self.last_output)
 
     def test_runs_for_other_heads_do_not_supersede(self):
-        self.runs_list()["workflow_runs"].insert(0, dict(self.run_route(), id=RUN + 5,
+        self.runs_list()["workflow_runs"].insert(0, dict(self.run_route(), id=RUN + 5, run_number=505,
                                                          display_title=f"OCI plan PR #7 at {OLD}"))
         self.assertEqual(self.admission(), 0, self.last_output)
 
@@ -499,11 +527,25 @@ class AdmissionTest(FakeServerTest):
             calls.append(1)
             if len(calls) == 1:
                 return original
-            newer = dict(original["workflow_runs"][0], id=RUN + 9, status="queued", conclusion=None)
+            newer = dict(original["workflow_runs"][0], id=RUN + 9, run_number=509, status="queued", conclusion=None)
             return {"workflow_runs": [newer] + original["workflow_runs"]}
         FakeGitHub.routes[key] = growing
         self.assertEqual(self.admission(), 1)
         self.assertIn("newer request", self.last_output)
+
+    def test_bot_author_with_human_approvers(self):
+        FakeGitHub.routes[f"{R}/pulls/7"]["user"] = {"login": "dependabot[bot]", "type": "Bot"}
+        self.assertEqual(self.admission(), 0, self.last_output)
+        for fake in ({"login": "dependabot[bot]", "type": "User"}, {"login": "dependabot", "type": "Bot"},
+                     {"login": "Evil[bot]x", "type": "Bot"}):
+            with self.subTest(fake=fake):
+                FakeGitHub.routes[f"{R}/pulls/7"]["user"] = fake
+                self.assertEqual(self.admission(), 2)
+        FakeGitHub.routes[f"{R}/pulls/7"]["user"] = {"login": "author1", "type": "User"}
+        FakeGitHub.routes[f"{R}/actions/runs/{RUN}/approvals"] = [
+            {"state": "approved", "user": {"login": "dependabot[bot]", "type": "Bot"},
+             "environments": [{"name": "oci-plan-admission"}]}]
+        self.assertEqual(self.admission(), 2, "a bot can never approve")
 
     def test_missing_identities_hold(self):
         cases = {
@@ -613,6 +655,18 @@ class DispatchTest(FakeServerTest):
         self.assertEqual(self.dispatch("--base", MASTER, "--merge", MERGE, "--tree", self.merge_tree()), 0)
         self.assertFalse(os.path.exists(self.output))
         self.assertEqual(self.dispatch("--base", MASTER, "--merge", MERGE, "--tree", OLD), 1)
+
+    def test_author_identity_before_credentialed_planning(self):
+        tree = self.merge_tree()
+        recheck = ("--base", MASTER, "--merge", MERGE, "--tree", tree)
+        for user in (None, {"login": None}, {"login": ""}, {"login": "x" * 60}):
+            with self.subTest(user=user):
+                FakeGitHub.routes[f"{R}/pulls/7"]["user"] = user
+                self.assertEqual(self.dispatch(), 2, "dispatch")
+                self.assertEqual(self.dispatch(*recheck), 2, "recheck before authentication")
+        FakeGitHub.routes[f"{R}/pulls/7"]["user"] = {"login": "dependabot[bot]", "type": "Bot"}
+        self.assertEqual(self.dispatch(), 0, self.last_output)
+        self.assertEqual(self.dispatch(*recheck), 0, self.last_output)
 
     def test_approve_needs_only_the_admission_environment(self):
         FakeGitHub.routes[f"{R}/environments/oci-terraform-plan"]["can_admins_bypass"] = True
@@ -790,6 +844,15 @@ class ApplyApprovalTest(FakeServerTest):
         self.assertEqual(self.apply_approval(), 1, "plan approval only")
         FakeGitHub.routes[approvals] = [approved]
         self.assertEqual(self.apply_approval(actor="maintainer2"), 1, "approver triggered the run")
+
+    def test_bot_authored_deployment(self):
+        FakeGitHub.routes[f"{R}/commits/{MASTER}"] = {"author": {"login": "dependabot[bot]"}, "committer": {"login": "web-flow"}}
+        FakeGitHub.routes[f"{R}/commits/{MASTER}/pulls"] = [{"user": {"login": "dependabot[bot]", "type": "Bot"}}]
+        self.assertEqual(self.apply_approval(), 0, self.last_output)
+        FakeGitHub.routes[f"{R}/actions/runs/{RUN}/approvals"] = [
+            {"state": "approved", "user": {"login": "dependabot[bot]", "type": "Bot"},
+             "environments": [{"name": "oci-terraform-apply"}]}]
+        self.assertEqual(self.apply_approval(), 2, "a bot can never approve an apply")
 
     def test_missing_pr_author_identity_holds_the_apply(self):
         FakeGitHub.routes[f"{R}/commits/{MASTER}/pulls"] = [{"user": None}]
