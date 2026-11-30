@@ -58,6 +58,9 @@ ACTIONS_BOT = ("github-actions[bot]", 41898282)
 MAX_DOWNLOAD = 256 * 1024 * 1024
 MAX_TREES = 400
 
+TIME_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+SEARCH_CAP = 1000  # GitHub returns at most 1,000 results for a filtered workflow-run search
+
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 PR_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 # GitHub run IDs are 64-bit integers; test-infra runs already use 11 digits.
@@ -287,6 +290,41 @@ class GitHub:
                         raise Incomplete("Pagination left the GitHub API")
         return items
 
+    def paginate_counted(self, path, params, key, cap=SEARCH_CAP):
+        """A complete listing: every page announces the same total_count, the rows match it,
+        and it is within the service cap (a larger result set cannot be read completely)."""
+        params = dict(params or {}, per_page=100)
+        url, items, totals = self._url(path, params), [], set()
+        while url:
+            status, headers, body = self._open(url)
+            if status != 200:
+                raise Incomplete(f"Unexpected status {status} for {path}")
+            try:
+                data = json.loads(body)
+            except ValueError:
+                raise Incomplete(f"Invalid JSON for {path}") from None
+            if not isinstance(data, dict) or not isinstance(data.get(key), list):
+                raise Incomplete(f"Unexpected page shape for {path}")
+            total = data.get("total_count")
+            if type(total) is not int or total < 0:
+                raise Incomplete(f"No total_count for {path}")
+            totals.add(total)
+            items.extend(data[key])
+            if len(items) > cap:
+                break
+            url = None
+            for part in (headers.get("Link") or "").split(","):
+                match = re.fullmatch(r'\s*<([^>]+)>;\s*rel="next"\s*', part)
+                if match:
+                    url = match.group(1)
+                    if not url.startswith(self.api_url + "/"):
+                        raise Incomplete("Pagination left the GitHub API")
+        if len(totals) != 1 or totals.pop() != len(items):
+            raise Incomplete(f"The {path} listing is incomplete or changed while reading")
+        if len(items) > cap:
+            raise Incomplete(f"The {path} listing exceeds the {cap}-result search limit")
+        return items
+
     def send(self, method, path, payload):
         data = json.dumps(payload).encode()
         request = urllib.request.Request(
@@ -343,6 +381,11 @@ def need_field(record, key, pattern=None, kind=str, what="record"):
     return value
 
 
+def is_one(value):
+    """A JSON integer 1 (not true, not 1.0)."""
+    return type(value) is int and value == 1
+
+
 def need_login(user, what, allow_bot=False):
     """A present GitHub identity with an explicit account type; logins lower-cased.
 
@@ -377,6 +420,7 @@ def pr_record(pr, number):
     if merge is not None and not (isinstance(merge, str) and SHA_RE.match(merge)):
         raise Incomplete("Invalid test merge commit")
     need_login(pr.get("user"), "PR author", allow_bot=True)
+    need_field(pr, "created_at", TIME_RE, what="pull request")
     return pr
 
 
@@ -443,8 +487,8 @@ class Checks:
 
     def commit(self, sha):
         commit = need_dict(self.gh.get(f"{self.base}/git/commits/{sha}"), "commit")
-        if commit.get("sha") not in (None, sha):
-            raise Incomplete(f"The API returned another commit than {sha}")
+        if commit.get("sha") != sha:
+            raise Incomplete(f"The API did not return commit {sha}")
         parents = commit.get("parents")
         if not isinstance(parents, list):
             raise Incomplete(f"Cannot read the parents of {sha}")
@@ -456,7 +500,9 @@ class Checks:
         self.trees += 1
         if self.trees > MAX_TREES:
             raise Incomplete("The diff touches too many directories; split the PR")
-        data = self.gh.get(f"{self.base}/git/trees/{sha}")
+        data = need_dict(self.gh.get(f"{self.base}/git/trees/{sha}"), "tree")
+        if data.get("sha") != sha:
+            raise Incomplete(f"The API did not return tree {sha}")
         if data.get("truncated") is not False or not isinstance(data.get("tree"), list):
             raise Incomplete(f"Tree {sha} is truncated or unreadable")
         entries = {}
@@ -525,8 +571,8 @@ class Checks:
 
     def environment(self, name):
         env = need_dict(self.gh.get(f"{self.base}/environments/{name}"), f"environment {name}")
-        if env.get("name") not in (None, name):
-            raise Incomplete(f"The API returned another environment than {name}")
+        if env.get("name") != name:
+            raise Incomplete(f"The API did not return environment {name}")
         rules = env.get("protection_rules")
         if not isinstance(rules, list):
             raise Incomplete(f"Cannot read the {name} protection rules")
@@ -569,16 +615,11 @@ class Checks:
         return latest
 
     def independent_approvals(self, pr, reviews, approvers, head):
-        """Current-head APPROVED reviews by human OWNERS approvers other than the author."""
+        """Human OWNERS approvers other than the author whose latest decision approves this head."""
         author = need_login(pr.get("user"), "PR author", allow_bot=True)
-        latest = self.latest_decisions(reviews)
-        result = []
-        for review, login in reviews:
-            if (review["state"] == "APPROVED" and review["commit_id"] == head
-                    and review["user"]["type"] == "User" and login in approvers and login != author
-                    and latest[login]["state"] == "APPROVED"):
-                result.append(review)
-        return result
+        return [review for login, review in self.latest_decisions(reviews).items()
+                if review["state"] == "APPROVED" and review["commit_id"] == head
+                and review["user"]["type"] == "User" and login in approvers and login != author]
 
     def check_pull(self, number, head, master, base=None, merge=None, tree=None):
         """Validate the reviewed tuple; return (pr, base, merge, tree)."""
@@ -645,8 +686,8 @@ def need(value, pattern, name):
 
 
 def read_artifact(gh, repo, run_id, name, member):
-    artifacts = gh.paginate(f"/repos/{repo}/actions/runs/{run_id}/artifacts",
-                            {"name": name}, key="artifacts")
+    artifacts = gh.paginate_counted(f"/repos/{repo}/actions/runs/{run_id}/artifacts",
+                                    {"name": name}, "artifacts")
     artifacts = [need_dict(a, "artifact") for a in artifacts]
     if any(not isinstance(a.get("name"), str) for a in artifacts):
         raise Incomplete(f"An artifact of run {run_id} has no name")
@@ -690,14 +731,16 @@ class Decision:
         self.admitted, self.scope, self.reason = admitted, scope, reason
 
 
-def request_runs(gh, repo, titles):
-    """Dispatch runs of the OCI workflow whose title is one of `titles` (bounded scan).
+def request_runs(gh, repo, titles, since):
+    """Dispatch runs of the OCI workflow since the PR was opened whose title is one of `titles`.
 
-    Every listed run must be classifiable (ID, run number, title) and match the
-    query; a run that cannot be classified could be a newer request, so it holds."""
-    runs = [run_record(r, "dispatch run") for r in gh.paginate(
+    The listing must be complete (total_count, within GitHub's search limit) and
+    every row classifiable (ID, run number, title) and within the query; a row
+    that cannot be classified could be a newer request, so it holds. Requests
+    for this PR cannot predate it."""
+    runs = [run_record(r, "dispatch run") for r in gh.paginate_counted(
         f"/repos/{repo}/actions/workflows/terraform-oci.yml/runs",
-        {"event": "workflow_dispatch", "branch": BRANCH}, key="workflow_runs", limit=30)]
+        {"event": "workflow_dispatch", "branch": BRANCH, "created": f">={since}"}, "workflow_runs")]
     if any(r.get("event") != "workflow_dispatch" or r.get("head_branch") != BRANCH for r in runs):
         raise Incomplete("The run listing returned a run outside the dispatch query")
     for key in ("id", "run_number"):
@@ -706,15 +749,29 @@ def request_runs(gh, repo, titles):
     return [r for r in runs if r["display_title"] in titles]
 
 
-def decisive_run(gh, repo, pr_number, head, scope):
+def decisive_run(gh, repo, pr, head, scope):
     """The newest eligible request for this PR head, by workflow run number.
 
     Eligible: plan requests for platform changes, plan or approve requests for
     privileged ones. run_number increases with each run of the workflow; the
     run ID is only an identifier. A missing or repeated run number holds."""
     kinds = ("plan",) if scope == "platform" else REQUEST_KINDS
-    runs = request_runs(gh, repo, {run_title(kind, pr_number, head) for kind in kinds})
+    runs = request_runs(gh, repo, {run_title(kind, pr["number"], head) for kind in kinds}, pr["created_at"])
     return max(runs, key=lambda r: r["run_number"]) if runs else None
+
+
+def check_request_run(run, repo, run_id, workflow_sha=None):
+    """A successful, completed first-attempt master dispatch of the OCI workflow."""
+    if not (run.get("id") == int(run_id) and run.get("path") == WORKFLOW_PATH
+            and run.get("event") == "workflow_dispatch" and run.get("head_branch") == BRANCH
+            and run.get("status") == "completed" and run.get("conclusion") == "success"
+            and is_one(run.get("run_attempt"))
+            and (run.get("repository") or {}).get("full_name") == repo):
+        raise Refused(f"Run {run_id} is not a successful first-attempt master request")
+    sha = need_field(run, "head_sha", SHA_RE, what="request run")
+    if workflow_sha is not None and sha != workflow_sha:
+        raise Refused(f"Run {run_id} changed revision during evaluation")
+    return sha
 
 
 def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_plan):
@@ -724,12 +781,7 @@ def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_p
     kind = "plan" if run["display_title"] == run_title("plan", pr["number"], head) else "approve"
     if need_plan and kind != "plan":
         raise Refused(f"Run {run_id} approves without a plan; platform changes need an approved plan")
-    if not (run.get("path") == WORKFLOW_PATH and run.get("event") == "workflow_dispatch"
-            and run.get("head_branch") == BRANCH and run.get("status") == "completed"
-            and run.get("conclusion") == "success" and run.get("run_attempt") == 1
-            and (run.get("repository") or {}).get("full_name") == repo):
-        raise Refused(f"Run {run_id} is not a successful first-attempt master request")
-    workflow_sha = need_field(run, "head_sha", SHA_RE, what="request run")
+    workflow_sha = check_request_run(run, repo, run_id)
     compare = need_dict(gh.get(f"/repos/{repo}/compare/{workflow_sha}...{master}"), "comparison")
     if compare.get("status") not in ("ahead", "identical"):
         raise Refused(f"Run {run_id} did not use a master revision")
@@ -754,7 +806,7 @@ def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_p
     logins = {login for _, login in relevant}
     if not logins <= approvers or logins & excluded:
         raise Refused(f"Run {run_id} was not approved by an independent OWNERS approver")
-    return run_id, kind, digest, sorted(logins)
+    return run_id, kind, digest, sorted(logins), workflow_sha
 
 
 def classify_merge(checks, master_tree, merge_tree):
@@ -789,6 +841,8 @@ def evaluate(gh, checks, pr_number, head):
     merge = pr.get("merge_commit_sha")
     if pr.get("mergeable") is not True or not (isinstance(merge, str) and SHA_RE.match(merge)):
         raise Refused("The PR has no current test merge commit; resolve conflicts or retry")
+    if pr["base"]["sha"] != master:
+        raise Refused("The PR base is not current master; update the PR or retry")
     parents, merge_tree = checks.commit(merge)
     if parents != [master, head]:
         raise Refused("The PR test merge commit is not on current master; retry")
@@ -800,7 +854,7 @@ def evaluate(gh, checks, pr_number, head):
         return Decision(False, "bootstrap", "Bootstrap/IAM changes are held until a separately authorized bootstrap plan path exists")
     scope = "platform" if "platform" in classes else "privileged"
     approvers = checks.approvers(master)
-    newest = decisive_run(gh, checks.repo, pr_number, head, scope)
+    newest = decisive_run(gh, checks.repo, pr, head, scope)
     waiting = (f"an OWNERS approver dispatches operation={'plan' if scope == 'platform' else 'approve'} for this "
                f"head, and another approves its {ADMISSION_ENVIRONMENT} deployment")
     if newest is None:
@@ -809,16 +863,19 @@ def evaluate(gh, checks, pr_number, head):
         found = admitted_by(gh, checks, pr, head, master, merge_tree, approvers, newest, scope == "platform")
     except (Refused, NotFound) as err:
         return Decision(False, scope, f"The newest request for this head does not admit it ({err}); {waiting}")
-    run_id, kind, digest, logins = found
+    run_id, kind, digest, logins, workflow_sha = found
     # Read the moving parts again immediately before reporting success.
     again = checks.pull(pr_number, wait_mergeable=False)
-    if (checks.master() != master or again.get("state") != "open"
-            or again.get("head", {}).get("sha") != head or again.get("merge_commit_sha") != merge
-            or again.get("base", {}).get("ref") != BRANCH):
+    if (checks.master() != master or again["state"] != "open" or again["mergeable"] is not True
+            or again["head"]["sha"] != head or again.get("merge_commit_sha") != merge
+            or again["base"]["ref"] != BRANCH or again["base"]["sha"] != master):
         raise Refused("The PR or master changed during evaluation; it is re-evaluated")
-    latest = decisive_run(gh, checks.repo, pr_number, head, scope)
-    if latest is None or str(latest.get("id")) != run_id:
+    latest = decisive_run(gh, checks.repo, again, head, scope)
+    if latest is None or str(latest["id"]) != run_id:
         raise Refused("A newer request for this head appeared during evaluation")
+    check_request_run(latest, checks.repo, run_id, workflow_sha)
+    check_request_run(need_dict(gh.get(f"/repos/{checks.repo}/actions/runs/{run_id}"), "request run"),
+                      checks.repo, run_id, workflow_sha)
     what = f"plan digest sha256:{digest}" if digest else "approval request"
     return Decision(True, scope, f"run {run_id} ({what}) approved by {', '.join(logins)}")
 
@@ -973,7 +1030,7 @@ def cmd_apply_approval(args, gh):
     attempt = need(args.attempt, ATTEMPT_RE, "run attempt")
     sha = need(args.sha, SHA_RE, "deployed SHA")
     run = need_dict(gh.get(f"/repos/{args.repo}/actions/runs/{run_id}"), "deployment run")
-    if not (attempt == "1" and run.get("run_attempt") == 1 and run.get("id") == int(run_id)
+    if not (attempt == "1" and is_one(run.get("run_attempt")) and run.get("id") == int(run_id)
             and run.get("head_sha") == sha and run.get("path") == WORKFLOW_PATH
             and run.get("head_branch") == BRANCH and run.get("event") in ("push", "workflow_dispatch")
             and (run.get("repository") or {}).get("full_name") == args.repo):
@@ -984,7 +1041,9 @@ def cmd_apply_approval(args, gh):
     if commit.get("sha") != sha:
         raise Incomplete(f"The API returned another commit than {sha}")
     for key in ("author", "committer"):
-        if commit.get(key) is not None:  # null when the email has no GitHub account
+        if key not in commit:
+            raise Incomplete(f"The commit record has no {key}")
+        if commit[key] is not None:  # null when the email has no GitHub account
             excluded.add(need_login(commit[key], f"commit {key}", allow_bot=True))
     for pull in gh.paginate(f"/repos/{args.repo}/commits/{sha}/pulls"):
         excluded.add(need_login(need_dict(pull, "pull request").get("user"), "PR author", allow_bot=True))
