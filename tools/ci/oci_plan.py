@@ -11,6 +11,7 @@ Subcommands:
   env-check       validate the protected deployment environments
   deploy-check    a deployment still targets current master; environments
   dispatch-check  validate a manual plan request (PR, review, environment)
+  summarize       value-free summary of a Terraform plan JSON (redacted addresses, actions)
   receipt         recheck a completed request and issue its public receipt
   admit-check     in the approved admission job: the receipt is still current
   comment         publish the receipt on the pull request
@@ -52,7 +53,15 @@ ENVIRONMENT_REVIEWERS = [("Team", 4123713)]
 ENVIRONMENT_RULES = {"branch_policy", "required_reviewers", "wait_timer"}
 RECEIPT_ARTIFACT = "oci-plan-receipt"
 RECEIPT_SCHEMA = "oci-plan-receipt/v1"
-PLAN_MEMBER = "plan.age"
+PLAN_MEMBER = "summary.json"
+SUMMARY_SCHEMA = "oci-plan-summary/v1"
+SUMMARY_ACTIONS = {("create",): "create", ("update",): "update", ("delete",): "delete",
+                   ("delete", "create"): "replace", ("create", "delete"): "replace", ("forget",): "forget"}
+SUMMARY_SKIPPED = {("no-op",), ("read",)}
+# An instance key ([0], ["name"]) may come from a data source; it is never published.
+INSTANCE_KEY_RE = re.compile(r'\[(?:"(?:[^"\\]|\\.)*"|[0-9]+)\]')
+TF_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
+MODULE_PATH_RE = re.compile(r"^module\.[A-Za-z_][A-Za-z0-9_-]*(\[…\])?(\.module\.[A-Za-z_][A-Za-z0-9_-]*(\[…\])?)*$")
 COMMENT_MARKER = "<!-- oci-plan-receipt -->"
 ACTIONS_BOT = ("github-actions[bot]", 41898282)
 MAX_DOWNLOAD = 256 * 1024 * 1024
@@ -116,7 +125,7 @@ def receipt_artifact(attempt):
 
 
 def plan_artifact(run_id, attempt):
-    return f"oci-plan-{run_id}-{attempt}"
+    return f"oci-plan-summary-{run_id}-{attempt}"
 
 
 def classify(path):
@@ -791,8 +800,9 @@ def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_p
         raise Incomplete(f"The receipt of run {run_id} is unreadable") from None
     digest = None
     if kind == "plan":
-        encrypted = read_artifact(gh, repo, run_id, plan_artifact(run_id, 1), PLAN_MEMBER)
-        digest = hashlib.sha256(encrypted).hexdigest()
+        data = read_artifact(gh, repo, run_id, plan_artifact(run_id, 1), PLAN_MEMBER)
+        read_summary(data)
+        digest = hashlib.sha256(data).hexdigest()
     expected = make_receipt(repo, pr["number"], kind, head, master, pr["merge_commit_sha"], merge_tree,
                             workflow_sha, run_id, 1, digest)
     if receipt != expected:
@@ -880,7 +890,93 @@ def evaluate(gh, checks, pr_number, head):
     return Decision(True, scope, f"run {run_id} ({what}) approved by {', '.join(logins)}")
 
 
+# Plan summaries -------------------------------------------------------------
+
+def summarize_plan(plan):
+    """Count changed resources by redacted address and action; no attribute values or outputs."""
+    plan = need_dict(plan, "plan")
+    changes = plan.get("resource_changes", [])
+    if not isinstance(changes, list):
+        raise Incomplete("The plan has no readable resource changes")
+    rows = {}
+    for change in changes:
+        change = need_dict(change, "resource change")
+        actions = need_dict(change.get("change"), "resource change").get("actions")
+        if not isinstance(actions, list) or not all(isinstance(a, str) for a in actions):
+            raise Incomplete("A resource change has no readable actions")
+        if tuple(actions) in SUMMARY_SKIPPED:
+            continue
+        action = SUMMARY_ACTIONS.get(tuple(actions))
+        mode, kind, name = change.get("mode"), change.get("type"), change.get("name")
+        if action is None or mode not in ("managed", "data") or not all(
+                isinstance(v, str) and TF_NAME_RE.match(v) for v in (kind, name)):
+            raise Incomplete(f"Unrecognized resource change ({actions})")
+        module = change.get("module_address")
+        prefix = ""
+        if module is not None:
+            prefix = INSTANCE_KEY_RE.sub("[…]", module) if isinstance(module, str) else ""
+            if not MODULE_PATH_RE.match(prefix):
+                raise Incomplete("Unrecognized module address")
+            prefix += "."
+        address = prefix + ("data." if mode == "data" else "") + f"{kind}.{name}"
+        if "index" in change:
+            address += "[…]"
+        if "deposed" in change:
+            address += " (deposed)"
+        rows[(address, action)] = rows.get((address, action), 0) + 1
+    counts = {action: 0 for action in ("create", "update", "delete", "replace", "forget")}
+    resources = []
+    for (address, action), instances in sorted(rows.items()):
+        counts[action] += instances
+        resources.append({"address": address, "action": action, "instances": instances})
+    return {"schema": SUMMARY_SCHEMA, "counts": counts, "resources": resources}
+
+
+def summary_bytes(summary):
+    return (json.dumps(summary, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
+
+
+def summary_markdown(summary):
+    counts = summary["counts"]
+    lines = [", ".join(f"{n} to {a}" for a, n in counts.items() if n) or "no changes", "",
+             "| Resource (instance keys redacted) | Action | Instances |", "|---|---|---|"]
+    lines += [f"| `{r['address']}` | {r['action']} | {r['instances']} |" for r in summary["resources"]]
+    return "\n".join(lines)
+
+
+def read_summary(data):
+    """Parse a published summary and check it is canonical."""
+    try:
+        summary = json.loads(data)
+    except ValueError:
+        raise Incomplete("The plan summary is unreadable") from None
+    summary = need_dict(summary, "plan summary")
+    if summary.get("schema") != SUMMARY_SCHEMA or summary_bytes(summary) != data:
+        raise Incomplete("The plan summary is not canonical")
+    return summary
+
+
 # Subcommands ------------------------------------------------------------
+
+def cmd_summarize(args, gh):
+    with open(args.plan_json, encoding="utf-8") as handle:
+        try:
+            plan = json.load(handle)
+        except ValueError:
+            raise Incomplete("The plan JSON is unreadable") from None
+    plan_summary = summarize_plan(plan)
+    data = summary_bytes(plan_summary)
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    with open(args.out, "wb") as handle:
+        handle.write(data)
+    write_outputs({"summary_digest": digest})
+    summary(f"### OCI plan summary\n\nDigest `{digest}`.\n\n{summary_markdown(plan_summary)}")
+    if args.expect is not None and args.expect != digest:
+        raise Refused(f"The fresh plan ({digest}) differs from the approved summary ({args.expect}); "
+                      "start a new deployment")
+    counts = ", ".join(f"{n} {a}" for a, n in plan_summary["counts"].items() if n) or "no changes"
+    print(f"Plan summary {digest}: {counts}" + ("; matches the approved summary." if args.expect else "."))
+
 
 def cmd_env_check(args, gh):
     checks = Checks(gh, args.repo)
@@ -943,18 +1039,21 @@ def cmd_receipt(args, gh):
     checks.verify_request(pr_number, head, workflow_sha, actor, args.kind, base, merge, tree)
     digest = None
     if args.kind == "plan":
-        digest = hashlib.sha256(read_artifact(gh, args.repo, run_id, plan_artifact(run_id, attempt),
-                                              PLAN_MEMBER)).hexdigest()
+        data = read_artifact(gh, args.repo, run_id, plan_artifact(run_id, attempt), PLAN_MEMBER)
+        read_summary(data)
+        digest = hashlib.sha256(data).hexdigest()
+        with open(args.summary_out, "wb") as handle:
+            handle.write(data)
     receipt = make_receipt(args.repo, pr_number, args.kind, head, base, merge, tree, workflow_sha,
                            run_id, attempt, digest)
     with open(args.out, "w", encoding="utf-8") as handle:
         json.dump(receipt, handle, sort_keys=True)
         handle.write("\n")
     write_outputs({"digest": receipt["digest"] or ""})
-    plan = f"Encrypted plan `{receipt['artifact']}`, digest `{receipt['digest']}`.\n\n" if digest else ""
+    plan = f"Plan summary `{receipt['artifact']}`, digest `{receipt['digest']}`.\n\n" if digest else ""
     summary(f"### OCI {args.kind} receipt\n\nPR #{pr_number}, head `{head}`, base `{base}`, merge "
             f"`{merge}`.\n\n{plan}An OWNERS approver other than the author and the dispatcher "
-            f"{'inspects this exact plan, then ' if digest else ''}approves the `{ADMISSION_ENVIRONMENT}` "
+            f"{'reviews this plan summary, then ' if digest else ''}approves the `{ADMISSION_ENVIRONMENT}` "
             f"deployment of this run.")
     print(f"Receipt issued for run {run_id}" + (f", digest {receipt['digest']}." if digest else "."))
 
@@ -970,8 +1069,9 @@ def cmd_admit_check(args, gh):
         raise Refused("The receipt is unreadable") from None
     digest = receipt.get("digest")
     if args.kind == "plan":
-        encrypted = read_artifact(gh, args.repo, run_id, plan_artifact(run_id, attempt), PLAN_MEMBER)
-        digest = "sha256:" + hashlib.sha256(encrypted).hexdigest()
+        data = read_artifact(gh, args.repo, run_id, plan_artifact(run_id, attempt), PLAN_MEMBER)
+        read_summary(data)
+        digest = "sha256:" + hashlib.sha256(data).hexdigest()
     expected = make_receipt(args.repo, pr_number, args.kind, head, base, merge, tree, workflow_sha, run_id,
                             attempt, digest[len("sha256:"):] if digest else None)
     if receipt != expected:
@@ -988,13 +1088,19 @@ def cmd_comment(args, gh):
     run_id = need(str(receipt.get("run_id")), RUN_ID_RE, "run ID")
     kind = receipt.get("kind")
     run_url = f"{args.server_url}/{args.repo}/actions/runs/{run_id}"
-    plan = (f" Encrypted plan digest `{receipt['digest']}`; the plan is available only to its "
-            "configured recipients." if receipt.get("digest") else "")
+    plan = ""
+    if receipt.get("digest"):
+        with open(args.summary, "rb") as handle:
+            data = handle.read()
+        if "sha256:" + hashlib.sha256(data).hexdigest() != receipt["digest"]:
+            raise Incomplete("The plan summary does not match the receipt")
+        plan = (f" Plan summary digest `{receipt['digest']}`; values are never published.\n\n"
+                + summary_markdown(read_summary(data)))
     body = (f"{COMMENT_MARKER}\n### OCI {kind} receipt\n\n"
             f"Head `{receipt['head_sha']}`, base `{receipt['base_sha']}`, merge `{receipt['merge_sha']}`. "
             f"[Workflow run]({run_url}).{plan}\n\n"
             f"An OWNERS approver other than the author and the dispatcher "
-            f"{'inspects the plan, then ' if receipt.get('digest') else ''}approves the "
+            f"{'reviews the change and this summary, then ' if receipt.get('digest') else ''}approves the "
             f"`{ADMISSION_ENVIRONMENT}` deployment of that run and re-runs the `{ADMISSION}` check. "
             "The newest request for a head decides. To stop a merge, submit a blocking Request changes review.")
     comments = gh.paginate(f"/repos/{args.repo}/issues/{pr_number}/comments")
@@ -1083,11 +1189,20 @@ def main(argv=None):
         for name in ("--kind", "--pr", "--head", "--base", "--merge", "--tree", "--run-id",
                      "--attempt", "--workflow-sha", "--actor") + (("--out",) if command == "receipt" else ()):
             p.add_argument(name, required=True)
+        if command == "receipt":
+            p.add_argument("--summary-out", default=os.devnull)
         p.set_defaults(func=func)
+
+    p = sub.add_parser("summarize")
+    p.add_argument("--plan-json", required=True)
+    p.add_argument("--out", required=True)
+    p.add_argument("--expect")
+    p.set_defaults(func=cmd_summarize, repo=None)
 
     p = sub.add_parser("comment", parents=[common])
     p.add_argument("--pr", required=True)
     p.add_argument("--receipt", required=True)
+    p.add_argument("--summary", default=os.devnull)
     p.add_argument("--server-url", default="https://github.com")
     p.set_defaults(func=cmd_comment)
 
@@ -1110,7 +1225,7 @@ def main(argv=None):
             getattr(args, k) is not None for k in ("base", "merge", "tree")):
         parser.error("--base, --merge and --tree go together")
     try:
-        if args.command == "admission" and args.repo != REPOSITORY:
+        if args.command == "summarize" or (args.command == "admission" and args.repo != REPOSITORY):
             gh = None
         else:
             gh = GitHub(os.environ.get("GH_TOKEN", ""),

@@ -32,8 +32,10 @@ NEW_MASTER = "f" * 40
 RUN = 35240681035
 ATTEMPT = 1
 OWNERS = "approvers:\n  - maintainer1\n  - maintainer2\n  - author1\nemeritus_approvers:\n  - old\n"
-ENCRYPTED = b"age-encryption.org/v1 fake ciphertext"
-DIGEST = hashlib.sha256(ENCRYPTED).hexdigest()
+SUMMARY = oci_plan.summary_bytes({"schema": "oci-plan-summary/v1",
+                                  "counts": {"create": 0, "update": 1, "delete": 0, "replace": 0, "forget": 0},
+                                  "resources": [{"address": "oci_core_vcn.this", "action": "update", "instances": 1}]})
+DIGEST = hashlib.sha256(SUMMARY).hexdigest()
 PROW = """branch-protection:
   orgs:
     falcosecurity:
@@ -183,7 +185,7 @@ def base_routes(server):
         "schema": "oci-plan-receipt/v1", "repository": REPO, "pull_request": 7, "kind": "plan",
         "head_sha": HEAD, "base_sha": MASTER, "merge_sha": MERGE, "merge_tree": merge_tree,
         "workflow_sha": MASTER, "run_id": RUN, "run_attempt": ATTEMPT,
-        "artifact": f"oci-plan-{RUN}-{ATTEMPT}", "digest": f"sha256:{DIGEST}",
+        "artifact": f"oci-plan-summary-{RUN}-{ATTEMPT}", "digest": f"sha256:{DIGEST}",
     }
     owners = {"type": "file", "encoding": "base64", "content": base64.b64encode(OWNERS.encode()).decode()}
     branches = {"total_count": 1, "branch_policies": [{"id": 1, "name": "master", "type": "branch"}]}
@@ -211,13 +213,13 @@ def base_routes(server):
         f"{R}/actions/runs/{RUN}/artifacts?name=oci-plan-receipt-{ATTEMPT}": {
             "artifacts": [{"id": 11, "name": f"oci-plan-receipt-{ATTEMPT}", "expired": False,
                            "workflow_run": {"id": RUN}}]},
-        f"{R}/actions/runs/{RUN}/artifacts?name=oci-plan-{RUN}-{ATTEMPT}": {
-            "artifacts": [{"id": 12, "name": f"oci-plan-{RUN}-{ATTEMPT}", "expired": False,
+        f"{R}/actions/runs/{RUN}/artifacts?name=oci-plan-summary-{RUN}-{ATTEMPT}": {
+            "artifacts": [{"id": 12, "name": f"oci-plan-summary-{RUN}-{ATTEMPT}", "expired": False,
                            "workflow_run": {"id": RUN}}]},
         f"{R}/actions/artifacts/11/zip": (302, b"", {"Location": f"{api}/blob/11"}),
         f"{R}/actions/artifacts/12/zip": (302, b"", {"Location": f"{api}/blob/12"}),
         "/blob/11": zipped("receipt.json", json.dumps(receipt)),
-        "/blob/12": zipped("plan.age", ENCRYPTED),
+        "/blob/12": zipped("summary.json", SUMMARY),
         f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch": {
             "workflow_runs": []},
         f"{R}/actions/runs/{RUN}/approvals": [admission_approval()],
@@ -757,8 +759,11 @@ class AdmissionTest(FakeServerTest):
                 self.set_receipt(**{key: value})
                 self.assertEqual(self.admission(), 1)
         FakeGitHub.routes = base_routes(self.server)
-        FakeGitHub.routes["/blob/12"] = zipped("plan.age", b"other bytes")
-        self.assertEqual(self.admission(), 1, "tampered plan artifact")
+        other = oci_plan.summary_bytes(dict(json.loads(SUMMARY), resources=[]))
+        FakeGitHub.routes["/blob/12"] = zipped("summary.json", other)
+        self.assertEqual(self.admission(), 1, "another plan summary")
+        FakeGitHub.routes["/blob/12"] = zipped("summary.json", SUMMARY.replace(b"\n", b" \n"))
+        self.assertEqual(self.admission(), 2, "a non-canonical summary")
 
     def test_master_moved_invalidates_the_plan(self):
         routes = FakeGitHub.routes
@@ -976,10 +981,11 @@ class ReceiptTest(FakeServerTest):
         args = [command, "--repo", REPO, "--kind", kind, "--pr", "7", "--head", HEAD, "--base", MASTER,
                 "--merge", merge, "--tree", tree, "--run-id", str(RUN), "--attempt", attempt,
                 "--workflow-sha", MASTER, "--actor", "maintainer2"]
-        return self.run_cli(*args, *(["--out", out] if out else []))
+        return self.run_cli(*args, *(["--out", out, "--summary-out", self.summary_out] if out else []))
 
     def receipt(self, **kwargs):
         out = os.path.join(self.tmp.name, "receipt.json")
+        self.summary_out = os.path.join(self.tmp.name, "summary.json")
         return self.call("receipt", out=out, **kwargs), out
 
     def test_plan_receipt_with_an_eleven_digit_run_id(self):
@@ -1019,15 +1025,105 @@ class ReceiptTest(FakeServerTest):
         self.assertEqual(code, 0)
         forged = {"id": 5, "user": {"login": "someone", "id": 1}, "body": oci_plan.COMMENT_MARKER}
         FakeGitHub.routes[f"{R}/issues/7/comments"] = [forged]
-        self.assertEqual(self.run_cli("comment", "--repo", REPO, "--pr", "7", "--receipt", receipt), 0)
+        comment = ("comment", "--repo", REPO, "--pr", "7", "--receipt", receipt, "--summary", self.summary_out)
+        self.assertEqual(self.run_cli(*comment), 0, self.last_output)
         self.assertEqual(FakeGitHub.requests[-1][:2], ("POST", f"{R}/issues/7/comments"))
-        self.assertIn("oci-plan-admission", FakeGitHub.requests[-1][2]["body"])
-        self.assertIn(DIGEST, FakeGitHub.requests[-1][2]["body"])
+        body = FakeGitHub.requests[-1][2]["body"]
+        self.assertIn("oci-plan-admission", body)
+        self.assertIn(DIGEST, body)
+        self.assertIn("`oci_core_vcn.this` | update | 1", body)
         own = {"id": 6, "user": {"login": "github-actions[bot]", "id": 41898282},
                "body": oci_plan.COMMENT_MARKER + "\nold"}
         FakeGitHub.routes[f"{R}/issues/7/comments"] = [forged, own]
-        self.assertEqual(self.run_cli("comment", "--repo", REPO, "--pr", "7", "--receipt", receipt), 0)
+        self.assertEqual(self.run_cli(*comment), 0)
         self.assertEqual(FakeGitHub.requests[-1][:2], ("PATCH", f"{R}/issues/comments/6"))
+
+
+class SummaryTest(unittest.TestCase):
+    SENTINEL = "PRIVATE-SENTINEL"
+
+    def change(self, address, actions, mode="managed", kind="oci_core_vcn", name="this", **extra):
+        return dict({"address": address, "mode": mode, "type": kind, "name": name,
+                     "change": {"actions": actions, "before": {"secret": self.SENTINEL},
+                                "after": {"secret": self.SENTINEL}}}, **extra)
+
+    def summarize(self, plan, expect=None):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp))
+        src, out = os.path.join(tmp, "plan.json"), os.path.join(tmp, "summary.json")
+        with open(src, "w") as handle:
+            json.dump(plan, handle)
+        env = {"GITHUB_OUTPUT": os.path.join(tmp, "output"), "GITHUB_STEP_SUMMARY": os.path.join(tmp, "summary")}
+        argv = ["summarize", "--plan-json", src, "--out", out] + (["--expect", expect] if expect else [])
+        with unittest.mock.patch.dict(os.environ, env), contextlib.redirect_stdout(io.StringIO()) as stdout, \
+                contextlib.redirect_stderr(io.StringIO()) as stderr:
+            code = oci_plan.main(argv)
+        text = stdout.getvalue() + stderr.getvalue()
+        published = text
+        for path in (out, env["GITHUB_OUTPUT"], env["GITHUB_STEP_SUMMARY"]):
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as handle:
+                    published += handle.read()
+        self.assertNotIn(self.SENTINEL, published, "no attribute value or instance key is published")
+        summary = None
+        if code == 0:
+            with open(out, encoding="utf-8") as handle:
+                summary = json.load(handle)
+        return code, summary, text
+
+    def test_summary_counts_and_redacts(self):
+        plan = {"resource_changes": [
+            self.change("oci_core_vcn.this", ["update"]),
+            self.change('oci_containerengine_node_pool.fixed["PRIVATE-SENTINEL-pool"]', ["delete", "create"],
+                        kind="oci_containerengine_node_pool", name="fixed", index="PRIVATE-SENTINEL-pool"),
+            self.change('oci_containerengine_node_pool.fixed["b"]', ["create", "delete"],
+                        kind="oci_containerengine_node_pool", name="fixed", index="b"),
+            self.change("oci_artifacts_container_repository.this[0]", ["create"],
+                        kind="oci_artifacts_container_repository", index=0),
+            self.change('module.m["PRIVATE-SENTINEL \\"x]"].oci_core_subnet.a', ["delete"], kind="oci_core_subnet",
+                        name="a", module_address='module.m["PRIVATE-SENTINEL \\"x]"]'),
+            self.change("oci_core_vcn.old", ["delete"], name="old", deposed="00000001"),
+            self.change("data.oci_identity_availability_domains.this", ["read"], mode="data",
+                        kind="oci_identity_availability_domains"),
+            self.change("oci_core_vcn.same", ["no-op"], name="same"),
+            self.change("oci_core_vcn.gone", ["forget"], name="gone"),
+        ], "output_changes": {"kubeconfig": {"after": self.SENTINEL}}}
+        code, summary, _ = self.summarize(plan)
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["counts"], {"create": 1, "update": 1, "delete": 2, "replace": 2, "forget": 1})
+        self.assertEqual([(r["address"], r["action"], r["instances"]) for r in summary["resources"]], [
+            ("module.m[…].oci_core_subnet.a", "delete", 1),
+            ("oci_artifacts_container_repository.this[…]", "create", 1),
+            ("oci_containerengine_node_pool.fixed[…]", "replace", 2),
+            ("oci_core_vcn.gone", "forget", 1),
+            ("oci_core_vcn.old (deposed)", "delete", 1),
+            ("oci_core_vcn.this", "update", 1)])
+
+    def test_expected_digest(self):
+        plan = {"resource_changes": [self.change("oci_core_vcn.this", ["update"])]}
+        code, summary, _ = self.summarize(plan)
+        digest = "sha256:" + hashlib.sha256(oci_plan.summary_bytes(summary)).hexdigest()
+        self.assertEqual(self.summarize(plan, expect=digest)[0], 0)
+        changed = {"resource_changes": [self.change("oci_core_vcn.this", ["delete", "create"])]}
+        code, _, text = self.summarize(changed, expect=digest)
+        self.assertEqual(code, 1)
+        self.assertIn("differs from the approved summary", text)
+        self.assertEqual(self.summarize({"resource_changes": []}, expect=digest)[0], 1, "no changes any more")
+
+    def test_unrecognized_plans_hold(self):
+        cases = {
+            "unknown action": [self.change("oci_core_vcn.this", ["move"])],
+            "actions missing": [{"address": "x", "mode": "managed", "type": "oci_core_vcn", "name": "this",
+                                 "change": {}}],
+            "bad type": [self.change("x", ["create"], kind="oci core")],
+            "bad mode": [self.change("x", ["create"], mode="ephemeral")],
+            "bad module": [self.change("x", ["create"], module_address="module.a.b")],
+            "not a list": "nope",
+        }
+        for name, changes in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.summarize({"resource_changes": changes})[0], 2)
+        self.assertEqual(self.summarize(["not", "a", "plan"])[0], 2)
 
 
 class ApplyApprovalTest(FakeServerTest):

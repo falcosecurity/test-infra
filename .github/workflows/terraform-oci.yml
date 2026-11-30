@@ -7,8 +7,10 @@ run-name: >-
 # Pull requests get credential-free checks in terraform-oci-validate.yml.
 # The workflow and helpers run from master: a reviewed PR plan (or, for
 # privileged changes without a plan, an approval request) on manual dispatch,
-# whose oci-plan-admission deployment approval admits the PR, and an
-# approved production plan before every apply.
+# whose oci-plan-admission deployment approval admits the PR, and a
+# production plan whose summary an independent maintainer approves before the
+# apply job re-plans, checks the summary is unchanged and applies. Only a
+# value-free summary (redacted addresses and action counts) is ever published.
 on:
   push:
     branches: [master]
@@ -17,7 +19,6 @@ on:
       - '!config/clusters/oci/bootstrap/**'
       - '!config/clusters/oci/**/*.md'
       - '.github/workflows/terraform-oci.yml'
-      - 'tools/ci/oci-plan-bundle.sh'
       - 'tools/ci/oci-session.sh'
       - 'tools/ci/oci_plan.py'
       - 'tools/ci/preflight-terraform-oci.sh'
@@ -116,7 +117,6 @@ jobs:
       TF_VAR_config_file_profile: CI
       OCI_OIDC_DOMAIN_URL: ${{ vars.OCI_OIDC_DOMAIN_URL }}
       OCI_SESSION_HELPER: ${{ github.workspace }}/ci/tools/ci/oci-session.sh
-      OCI_PLAN_BUNDLE: ${{ github.workspace }}/ci/tools/ci/oci-plan-bundle.sh
       OCI_IDENTITY: plan
       OCI_OPERATION: plan
     steps:
@@ -138,9 +138,6 @@ jobs:
         with:
           terraform_version: ${{ needs.preflight.outputs.terraform }}
           terraform_wrapper: false
-      - name: Install the pinned plan encryption tool
-        working-directory: ${{ github.workspace }}
-        run: bash "$OCI_PLAN_BUNDLE" install
       - name: Terraform fmt
         run: terraform fmt -check
       - name: Recheck the reviewed revision and environment before authentication
@@ -196,29 +193,19 @@ jobs:
             2) echo 'changes=true' >> "$GITHUB_OUTPUT"; echo 'OCI Terraform: changes planned.' ;;
             *) echo "OCI Terraform plan failed (exit $result)." >&2; exit "$result" ;;
           esac
-      - name: Render the plan privately
-        run: bash "$OCI_SESSION_HELPER" run text terraform show -no-color "$OCI_SESSION_DIR/plan"
-      - name: Seal the plan for its reviewers
-        id: seal
-        env:
-          OCI_PLAN_RECIPIENTS: ${{ vars.OCI_PLAN_RECIPIENTS }}
-          LOCK_FILE: ${{ github.workspace }}/platform/config/clusters/oci/.terraform.lock.hcl
-          SOURCE_SHA: ${{ needs.preflight.outputs.trusted_ref }}
-          TF_VERSION: ${{ needs.preflight.outputs.terraform }}
-          PR_NUMBER: ${{ needs.preflight.outputs.pr }}
-          HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
-          BASE_SHA: ${{ needs.preflight.outputs.base_sha }}
-          MERGE_SHA: ${{ needs.preflight.outputs.merge_sha }}
-          PLAN_CHANGES: ${{ steps.plan.outputs.changes }}
-        run: bash "$OCI_PLAN_BUNDLE" seal review
-      - name: Upload only the encrypted plan
+      - name: Summarize the plan without values
+        run: |
+          bash "$OCI_SESSION_HELPER" run planjson terraform show -json "$OCI_SESSION_DIR/plan"
+          mkdir "$RUNNER_TEMP/oci-plan-summary"
+          python3 -I -B "$GITHUB_WORKSPACE/ci/tools/ci/oci_plan.py" summarize \
+            --plan-json "$OCI_SESSION_DIR/planjson.log" --out "$RUNNER_TEMP/oci-plan-summary/summary.json"
+      - name: Upload the value-free plan summary
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: oci-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.seal.outputs.path }}
+          name: oci-plan-summary-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oci-plan-summary/summary.json
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
       - name: Clean up OCI credentials and private Terraform files
         if: always() && steps.identity.outcome == 'success'
         working-directory: ${{ github.workspace }}
@@ -263,7 +250,7 @@ jobs:
             --merge "$MERGE_SHA" --tree "$MERGE_TREE" \
             --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
             --workflow-sha "$TRUSTED_REF" --actor "$GITHUB_TRIGGERING_ACTOR" \
-            --out "$RUNNER_TEMP/oci-plan-receipt/receipt.json"
+            --out "$RUNNER_TEMP/oci-plan-receipt/receipt.json" --summary-out "$RUNNER_TEMP/oci-plan-summary.json"
       - name: Upload the receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -277,7 +264,8 @@ jobs:
           PR_NUMBER: ${{ needs.preflight.outputs.pr }}
         run: |
           python3 -I -B tools/ci/oci_plan.py comment --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" \
-            --server-url "$GITHUB_SERVER_URL" --receipt "$RUNNER_TEMP/oci-plan-receipt/receipt.json"
+            --server-url "$GITHUB_SERVER_URL" --receipt "$RUNNER_TEMP/oci-plan-receipt/receipt.json" \
+            --summary "$RUNNER_TEMP/oci-plan-summary.json"
 
   # The admission decision. After inspecting the plan, an OWNERS approver other
   # than the author and the dispatcher approves this deployment. The run's
@@ -331,8 +319,7 @@ jobs:
       id-token: write # GitHub OIDC token for the plan identity
     outputs:
       changes: ${{ steps.plan.outputs.changes }}
-      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
-      digest: ${{ steps.seal.outputs.digest }}
+      summary_digest: ${{ steps.summary.outputs.summary_digest }}
     defaults:
       run:
         shell: bash
@@ -346,7 +333,6 @@ jobs:
       TF_VAR_config_file_profile: CI
       OCI_OIDC_DOMAIN_URL: ${{ vars.OCI_OIDC_DOMAIN_URL }}
       OCI_SESSION_HELPER: ${{ github.workspace }}/ci/tools/ci/oci-session.sh
-      OCI_PLAN_BUNDLE: ${{ github.workspace }}/ci/tools/ci/oci-plan-bundle.sh
       OCI_IDENTITY: plan
       OCI_OPERATION: deploy
     steps:
@@ -368,9 +354,6 @@ jobs:
         with:
           terraform_version: ${{ needs.preflight.outputs.terraform }}
           terraform_wrapper: false
-      - name: Install the pinned plan encryption tool
-        working-directory: ${{ github.workspace }}
-        run: bash "$OCI_PLAN_BUNDLE" install
       - name: Terraform fmt
         run: terraform fmt -check
       - name: Recheck master and the environments before authentication
@@ -410,8 +393,6 @@ jobs:
             echo 'IAM resources must be managed in the manual bootstrap state, not the platform state.' >&2
             exit 1
           fi
-          bash "$OCI_SESSION_HELPER" run statepull terraform state pull
-          bash "$OCI_PLAN_BUNDLE" state-meta "$OCI_SESSION_DIR/statepull.log" >> "$GITHUB_OUTPUT"
       - name: Terraform plan
         id: plan
         run: |
@@ -424,42 +405,25 @@ jobs:
             2) echo 'changes=true' >> "$GITHUB_OUTPUT"; echo 'OCI Terraform: changes planned for review.' ;;
             *) echo "OCI Terraform plan failed (exit $result)." >&2; exit "$result" ;;
           esac
-      - name: Render the plan privately
+      - name: Summarize the production plan for its approver
+        id: summary
         if: steps.plan.outputs.changes == 'true'
-        run: bash "$OCI_SESSION_HELPER" run text terraform show -no-color "$OCI_SESSION_DIR/plan"
-      - name: Seal the production plan for review and apply
-        id: seal
-        if: steps.plan.outputs.changes == 'true'
-        env:
-          OCI_PLAN_RECIPIENTS: ${{ vars.OCI_PLAN_RECIPIENTS }}
-          LOCK_FILE: ${{ github.workspace }}/platform/config/clusters/oci/.terraform.lock.hcl
-          SOURCE_SHA: ${{ needs.preflight.outputs.trusted_ref }}
-          TF_VERSION: ${{ needs.preflight.outputs.terraform }}
-          STATE_LINEAGE: ${{ steps.state.outputs.lineage }}
-          STATE_SERIAL: ${{ steps.state.outputs.serial }}
-          PLAN_CHANGES: ${{ steps.plan.outputs.changes }}
-        run: bash "$OCI_PLAN_BUNDLE" seal production
-      - name: Upload only the encrypted plan
-        id: artifact
-        if: steps.plan.outputs.changes == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: oci-production-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.seal.outputs.path }}
-          if-no-files-found: error
-          retention-days: 2
-          compression-level: 0
+        run: |
+          bash "$OCI_SESSION_HELPER" run planjson terraform show -json "$OCI_SESSION_DIR/plan"
+          python3 -I -B "$GITHUB_WORKSPACE/ci/tools/ci/oci_plan.py" summarize \
+            --plan-json "$OCI_SESSION_DIR/planjson.log" --out "$RUNNER_TEMP/oci-production-summary.json"
       - name: Clean up OCI credentials and private Terraform files
         if: always() && steps.identity.outcome == 'success'
         working-directory: ${{ github.workspace }}
         run: bash "$OCI_SESSION_HELPER" cleanup
 
   # Scheduled only after the production plan exists; an independent
-  # maintainer approves this exact plan through the apply environment.
+  # maintainer approves its summary through the apply environment. This job
+  # then re-plans and applies only if the fresh summary is identical.
   apply:
     needs: [preflight, production-plan]
     if: needs.production-plan.outputs.changes == 'true'
-    name: Apply the reviewed plan (${{ needs.preflight.outputs.trusted_ref }})
+    name: Re-plan and apply (${{ needs.preflight.outputs.trusted_ref }})
     runs-on: ubuntu-24.04
     environment: oci-terraform-apply
     timeout-minutes: 90
@@ -481,7 +445,6 @@ jobs:
       TF_VAR_config_file_profile: CI
       OCI_OIDC_DOMAIN_URL: ${{ vars.OCI_OIDC_DOMAIN_URL }}
       OCI_SESSION_HELPER: ${{ github.workspace }}/ci/tools/ci/oci-session.sh
-      OCI_PLAN_BUNDLE: ${{ github.workspace }}/ci/tools/ci/oci-plan-bundle.sh
       OCI_IDENTITY: apply
       OCI_OPERATION: deploy
     steps:
@@ -503,9 +466,6 @@ jobs:
         with:
           terraform_version: ${{ needs.preflight.outputs.terraform }}
           terraform_wrapper: false
-      - name: Install the pinned plan encryption tool
-        working-directory: ${{ github.workspace }}
-        run: bash "$OCI_PLAN_BUNDLE" install
       - name: Verify the independent apply approval
         working-directory: ${{ github.workspace }}
         env:
@@ -521,26 +481,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ inputs.operation }}
         run: bash ci/tools/ci/preflight-terraform-oci.sh recheck
-      - name: Download the reviewed plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          artifact-ids: ${{ needs.production-plan.outputs.artifact_id }}
-          path: ${{ runner.temp }}/oci-production-plan
-          merge-multiple: true
-      - name: Verify and decrypt the reviewed plan
-        id: reviewed
-        working-directory: ${{ github.workspace }}
-        env:
-          OCI_PLAN_IDENTITY: ${{ secrets.OCI_PLAN_IDENTITY }}
-          EXPECTED_DIGEST: ${{ needs.production-plan.outputs.digest }}
-          LOCK_FILE: ${{ github.workspace }}/platform/config/clusters/oci/.terraform.lock.hcl
-          SOURCE_SHA: ${{ needs.preflight.outputs.trusted_ref }}
-          PLANNED_TERRAFORM: ${{ needs.preflight.outputs.terraform }}
-        run: |
-          TF_VERSION=$(terraform version -json | jq -er .terraform_version)
-          [[ "$TF_VERSION" == "$PLANNED_TERRAFORM" ]] || { echo 'Unexpected Terraform version.' >&2; exit 1; }
-          export TF_VERSION
-          bash "$OCI_PLAN_BUNDLE" open "$RUNNER_TEMP/oci-production-plan/plan.age"
       - name: Authenticate to OCI with GitHub OIDC
         id: identity
         env:
@@ -558,23 +498,34 @@ jobs:
           done
           bash "$OCI_SESSION_HELPER" run init terraform init -input=false \
             -lockfile=readonly -lock-timeout=5m -no-color "${backend_args[@]}"
-      - name: Verify the state the plan was made against
-        env:
-          STATE_LINEAGE: ${{ steps.reviewed.outputs.lineage }}
-          STATE_SERIAL: ${{ steps.reviewed.outputs.serial }}
+      - name: Re-plan with the apply identity
+        id: plan
         run: |
-          bash "$OCI_SESSION_HELPER" run statepull terraform state pull
-          bash "$OCI_PLAN_BUNDLE" check-state "$OCI_SESSION_DIR/statepull.log" "$STATE_LINEAGE" "$STATE_SERIAL"
-      - name: Apply the reviewed saved plan
+          result=0
+          bash "$OCI_SESSION_HELPER" run plan terraform plan -input=false -no-color \
+            -lock-timeout=5m -detailed-exitcode \
+            -out="$OCI_SESSION_DIR/plan" || result=$?
+          case "$result" in
+            0|2) ;;
+            *) echo "OCI Terraform plan failed (exit $result)." >&2; exit "$result" ;;
+          esac
+      - name: Require the approved summary
+        env:
+          APPROVED_DIGEST: ${{ needs.production-plan.outputs.summary_digest }}
+        run: |
+          bash "$OCI_SESSION_HELPER" run planjson terraform show -json "$OCI_SESSION_DIR/plan"
+          python3 -I -B "$GITHUB_WORKSPACE/ci/tools/ci/oci_plan.py" summarize \
+            --plan-json "$OCI_SESSION_DIR/planjson.log" --out "$RUNNER_TEMP/oci-apply-summary.json" \
+            --expect "$APPROVED_DIGEST"
+      - name: Apply this job's plan
         env:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ inputs.operation }}
         run: |
-          # Last checks immediately before apply: current master, environments, expiry.
+          # Last check immediately before apply: current master and environments.
           bash "$GITHUB_WORKSPACE/ci/tools/ci/preflight-terraform-oci.sh" recheck
-          bash "$OCI_PLAN_BUNDLE" check-expiry
           bash "$OCI_SESSION_HELPER" run apply terraform apply -input=false \
-            -json -lock-timeout=5m -parallelism=1 "$OCI_PLAN_DIR/plan"
+            -json -lock-timeout=5m -parallelism=1 "$OCI_SESSION_DIR/plan"
       - name: Clean up OCI credentials and private Terraform files
         if: always()
         working-directory: ${{ github.workspace }}
@@ -584,4 +535,3 @@ jobs:
           if [[ "$IDENTITY_OUTCOME" == success ]]; then
             bash "$OCI_SESSION_HELPER" cleanup
           fi
-          bash "$OCI_PLAN_BUNDLE" cleanup
