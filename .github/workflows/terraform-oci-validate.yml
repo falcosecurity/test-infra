@@ -1,0 +1,56 @@
+name: Terraform OCI validate
+
+# Credential-free checks for every PR, forks included: no environment,
+# secrets, OIDC, state, caches or write token. ci-oci.yml calls this workflow,
+# so the required manifests-validation check covers it. Planning with
+# credentials is a separate, maintainer-dispatched operation of
+# terraform-oci.yml on master.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  terraform:
+    name: terraform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Read the base Terraform version
+        id: version
+        shell: bash
+        run: |
+          version=$(git show HEAD^1:config/clusters/oci/.terraform-version | tr -d '\n\r')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "terraform=$version" >> "$GITHUB_OUTPUT"
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ steps.version.outputs.terraform }}
+          terraform_wrapper: false
+      - name: Format and validate with the base provider selection
+        run: bash tools/ci/validate-terraform-oci.sh HEAD^1
+
+  helpers:
+    name: helpers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Lint the OCI helpers
+        run: |
+          shellcheck tools/ci/oci-plan-bundle.sh tools/ci/oci-session.sh \
+            tools/ci/preflight-terraform-oci.sh tools/ci/validate-terraform-oci.sh
+      - name: Install the pinned plan encryption tool
+        run: bash tools/ci/oci-plan-bundle.sh install
+      - name: Test the OCI helpers against a fake API
+        run: python3 -B -m unittest discover -s tools/ci/tests -p 'test_oci_*.py' -v

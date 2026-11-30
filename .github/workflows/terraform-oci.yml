@@ -1,16 +1,13 @@
 name: Terraform OCI
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'plan'
+  && format('OCI plan PR #{0} at {1}', inputs.pull_request, inputs.head_sha)
+  || format('OCI deploy {0}', github.sha) }}
 
+# Pull requests get credential-free checks in terraform-oci-validate.yml.
+# This privileged workflow runs only trusted master code: a reviewed PR plan on
+# manual dispatch, and an approved production plan before every apply.
 on:
-  pull_request_target:
-    branches: [master]
-    types: [opened, synchronize, reopened, ready_for_review]
-    paths:
-      - 'config/clusters/oci/**'
-      - '!config/clusters/oci/bootstrap/**'
-      - '!config/clusters/oci/**/*.md'
-      - '.github/workflows/terraform-oci.yml'
-      - 'tools/ci/oci-session.sh'
-      - 'tools/ci/preflight-terraform-oci.sh'
   push:
     branches: [master]
     paths:
@@ -18,101 +15,90 @@ on:
       - '!config/clusters/oci/bootstrap/**'
       - '!config/clusters/oci/**/*.md'
       - '.github/workflows/terraform-oci.yml'
+      - 'tools/ci/oci-plan-bundle.sh'
       - 'tools/ci/oci-session.sh'
+      - 'tools/ci/oci_plan.py'
       - 'tools/ci/preflight-terraform-oci.sh'
   workflow_dispatch:
     inputs:
       operation:
-        description: Verify both identities against master, or plan a reviewed PR
+        description: Plan a reviewed same-repository PR, or deploy current master
         required: true
-        default: verify
+        default: plan
         type: choice
         options:
-          - verify
           - plan
+          - deploy
       pull_request:
-        description: PR number (required only for plan)
+        description: PR number (plan only)
         required: false
         type: string
       head_sha:
-        description: Exact reviewed PR head SHA (required only for plan)
+        description: Exact reviewed PR head SHA (plan only)
         required: false
         type: string
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: oci-platform-terraform-${{ (github.event_name == 'pull_request_target' || inputs.operation == 'plan') && format('pr-{0}', github.event.pull_request.number || inputs.pull_request || github.run_id) || 'master' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request_target' || inputs.operation == 'plan' }}
+  group: oci-platform-terraform-${{ inputs.operation == 'plan' && format('pr-{0}', inputs.pull_request) || 'master' }}
+  cancel-in-progress: ${{ inputs.operation == 'plan' }}
 
 jobs:
   preflight:
+    name: Preflight
     if: github.repository == 'falcosecurity/test-infra' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-      statuses: write
+      actions: read # read the protected environment settings
+      contents: read # trusted checkout, master ref, OWNERS and merge commit
+      pull-requests: read # the PR, its reviews and test merge commit
     outputs:
-      ref: ${{ steps.preflight.outputs.ref }}
-      base_sha: ${{ steps.preflight.outputs.base_sha }}
-      head_sha: ${{ steps.preflight.outputs.head_sha }}
-      identities: ${{ github.event_name == 'push' && '["apply"]' || inputs.operation == 'verify' && '["plan","apply"]' || '["plan"]' }}
+      operation: ${{ steps.preflight.outputs.operation }}
       terraform: ${{ steps.preflight.outputs.terraform }}
       trusted_ref: ${{ steps.preflight.outputs.trusted_ref }}
+      pr: ${{ steps.preflight.outputs.pr }}
+      head_sha: ${{ steps.preflight.outputs.head_sha }}
+      base_sha: ${{ steps.preflight.outputs.base_sha }}
+      merge_sha: ${{ steps.preflight.outputs.merge_sha }}
+      merge_tree: ${{ steps.preflight.outputs.merge_tree }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Checkout the triggering master revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: master
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            config/clusters/oci/.terraform-version
+            tools/ci
+          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Verify prerequisites and the reviewed revision
+      - name: Verify prerequisites and the requested operation
         id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
           OPERATION: ${{ inputs.operation }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
-          REVIEWED_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+          PR_NUMBER: ${{ inputs.pull_request }}
+          REVIEWED_SHA: ${{ inputs.head_sha }}
           OCI_OIDC_DOMAIN_URL: ${{ vars.OCI_OIDC_DOMAIN_URL }}
           OCI_OIDC_CLIENT_ID: ${{ vars.OCI_OIDC_CLIENT_ID }}
           OCI_TENANCY_OCID: ${{ vars.OCI_TENANCY_OCID }}
           STATE_BACKEND: ${{ vars.OCI_TERRAFORM_BACKEND }}
         run: bash tools/ci/preflight-terraform-oci.sh
-      - name: Mark the PR plan as pending
-        if: github.event_name == 'pull_request_target' || inputs.operation == 'plan'
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
-          HEAD_SHA: ${{ steps.preflight.outputs.head_sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        with:
-          script: |
-            await github.rest.repos.createCommitStatus({
-              ...context.repo, sha: process.env.HEAD_SHA, state: 'pending',
-              context: 'Terraform OCI / plan', target_url: process.env.RUN_URL,
-              description: 'OCI Terraform plan awaiting approval or execution.'
-            });
 
-  terraform:
+  # Admission plan of a reviewed same-repository PR, never applied.
+  plan:
     needs: preflight
-    name: Terraform (${{ matrix.identity }}, ${{ github.event.pull_request.head.sha || inputs.head_sha || 'master' }})
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        identity: ${{ fromJSON(needs.preflight.outputs.identities) }}
+    if: needs.preflight.outputs.operation == 'plan'
+    name: Plan PR #${{ needs.preflight.outputs.pr }} (${{ needs.preflight.outputs.head_sha }})
     runs-on: ubuntu-24.04
-    environment: oci-terraform-${{ matrix.identity }}
-    permissions:
-      actions: read
-      contents: read
-      id-token: write
-      pull-requests: read
-    outputs:
-      artifact_url: ${{ steps.artifact.outputs.artifact-url }}
-      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
+    environment: oci-terraform-plan
     timeout-minutes: 90
+    permissions:
+      actions: read # recheck the protected environment settings
+      contents: read # checkouts, master ref, OWNERS and merge commit
+      id-token: write # GitHub OIDC token for the plan identity
+      pull-requests: read # recheck the PR, its reviews and merge commit
     defaults:
       run:
         shell: bash
@@ -126,39 +112,44 @@ jobs:
       TF_VAR_config_file_profile: CI
       OCI_OIDC_DOMAIN_URL: ${{ vars.OCI_OIDC_DOMAIN_URL }}
       OCI_SESSION_HELPER: ${{ github.workspace }}/ci/tools/ci/oci-session.sh
-      OCI_IDENTITY: ${{ matrix.identity }}
+      OCI_PLAN_BUNDLE: ${{ github.workspace }}/ci/tools/ci/oci-plan-bundle.sh
+      OCI_IDENTITY: plan
+      OCI_OPERATION: plan
     steps:
-      - name: Checkout the trusted session helper
+      - name: Checkout the trusted helpers
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ needs.preflight.outputs.trusted_ref }}
           path: ci
-          sparse-checkout: |
-            tools/ci/oci-session.sh
-            tools/ci/preflight-terraform-oci.sh
+          sparse-checkout: tools/ci
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Checkout the selected Terraform revision
+      - name: Checkout the reviewed merge commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ needs.preflight.outputs.ref }}
+          ref: ${{ needs.preflight.outputs.merge_sha }}
           path: platform
           persist-credentials: false
       - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_version: ${{ needs.preflight.outputs.terraform }}
           terraform_wrapper: false
+      - name: Install the pinned plan encryption tool
+        working-directory: ${{ github.workspace }}
+        run: bash "$OCI_PLAN_BUNDLE" install
       - name: Terraform fmt
         run: terraform fmt -check
-      - name: Recheck the approved revision and environment before authentication
-        if: github.event_name == 'pull_request_target' || inputs.operation == 'plan'
+      - name: Recheck the reviewed revision and environment before authentication
+        working-directory: ${{ github.workspace }}
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
-          REVIEWED_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+          OPERATION: plan
+          PR_NUMBER: ${{ needs.preflight.outputs.pr }}
+          REVIEWED_SHA: ${{ needs.preflight.outputs.head_sha }}
           BASE_SHA: ${{ needs.preflight.outputs.base_sha }}
-          PLAN_REF: ${{ needs.preflight.outputs.ref }}
-        run: bash "$GITHUB_WORKSPACE/ci/tools/ci/preflight-terraform-oci.sh" recheck
+          MERGE_SHA: ${{ needs.preflight.outputs.merge_sha }}
+          MERGE_TREE: ${{ needs.preflight.outputs.merge_tree }}
+        run: bash ci/tools/ci/preflight-terraform-oci.sh recheck
       - name: Authenticate to OCI with GitHub OIDC
         id: identity
         env:
@@ -198,140 +189,346 @@ jobs:
             -out="$OCI_SESSION_DIR/plan" || result=$?
           case "$result" in
             0) echo 'changes=false' >> "$GITHUB_OUTPUT"; echo 'OCI Terraform: no changes.' ;;
-            2) echo 'changes=true' >> "$GITHUB_OUTPUT" ;;
+            2) echo 'changes=true' >> "$GITHUB_OUTPUT"; echo 'OCI Terraform: changes planned.' ;;
             *) echo "OCI Terraform plan failed (exit $result)." >&2; exit "$result" ;;
           esac
-      - name: Render the approved PR plan
-        if: github.event_name == 'pull_request_target' || inputs.operation == 'plan'
-        run: |
-          bash "$OCI_SESSION_HELPER" run text terraform show -no-color "$OCI_SESSION_DIR/plan"
-          mkdir -p "$RUNNER_TEMP/oci-plan-report"
-          cp "$OCI_SESSION_DIR/text.log" "$RUNNER_TEMP/oci-plan-report/plan.txt"
-      - name: Upload only the human-readable plan
-        id: artifact
-        if: github.event_name == 'pull_request_target' || inputs.operation == 'plan'
+      - name: Render the plan privately
+        run: bash "$OCI_SESSION_HELPER" run text terraform show -no-color "$OCI_SESSION_DIR/plan"
+      - name: Seal the plan for its reviewers
+        id: seal
+        env:
+          OCI_PLAN_RECIPIENTS: ${{ vars.OCI_PLAN_RECIPIENTS }}
+          LOCK_FILE: ${{ github.workspace }}/platform/config/clusters/oci/.terraform.lock.hcl
+          SOURCE_SHA: ${{ needs.preflight.outputs.trusted_ref }}
+          TF_VERSION: ${{ needs.preflight.outputs.terraform }}
+          PR_NUMBER: ${{ needs.preflight.outputs.pr }}
+          HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
+          BASE_SHA: ${{ needs.preflight.outputs.base_sha }}
+          MERGE_SHA: ${{ needs.preflight.outputs.merge_sha }}
+          PLAN_CHANGES: ${{ steps.plan.outputs.changes }}
+        run: bash "$OCI_PLAN_BUNDLE" seal review
+      - name: Upload only the encrypted plan
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: oci-plan-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/oci-plan-report/plan.txt
+          path: ${{ steps.seal.outputs.path }}
           if-no-files-found: error
           retention-days: 7
-      - name: Apply the saved plan after merge
-        if: github.event_name == 'push' && matrix.identity == 'apply' && steps.plan.outputs.changes == 'true'
-        run: |
-          bash "$OCI_SESSION_HELPER" run apply terraform apply -input=false \
-            -json -lock-timeout=5m -parallelism=1 "$OCI_SESSION_DIR/plan"
+          compression-level: 0
       - name: Clean up OCI credentials and private Terraform files
         if: always() && steps.identity.outcome == 'success'
         working-directory: ${{ github.workspace }}
         run: bash "$OCI_SESSION_HELPER" cleanup
 
-  report:
-    needs: [preflight, terraform]
-    if: >-
-      always() && !cancelled() && github.repository == 'falcosecurity/test-infra' &&
-      github.ref == 'refs/heads/master' &&
-      (github.event_name == 'pull_request_target' || inputs.operation == 'plan') &&
-      (github.event.pull_request.head.sha != '' || needs.preflight.outputs.head_sha != '')
+  # Clean, credential-free job: recheck the tuple and issue the public receipt.
+  receipt:
+    name: Receipt
+    needs: [preflight, plan]
+    if: needs.preflight.outputs.operation == 'plan' && needs.plan.result == 'success'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
-      actions: read
-      contents: read
-      pull-requests: write
-      statuses: write
+      actions: read # this run's encrypted plan artifact and environment settings
+      contents: read # trusted checkout, master ref, OWNERS and merge commit
+      pull-requests: write # publish the fixed receipt comment
     steps:
-      - name: Checkout the trusted revision check
+      - name: Checkout the trusted receipt check
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ needs.preflight.outputs.trusted_ref || github.sha }}
-          sparse-checkout: tools/ci/preflight-terraform-oci.sh
+          ref: ${{ needs.preflight.outputs.trusted_ref }}
+          sparse-checkout: tools/ci/oci_plan.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Recheck the planned revision
-        id: revision
+      - name: Recheck the revision and issue the receipt
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
-          REVIEWED_SHA: ${{ github.event.pull_request.head.sha || needs.preflight.outputs.head_sha }}
+          PR_NUMBER: ${{ needs.preflight.outputs.pr }}
+          HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
           BASE_SHA: ${{ needs.preflight.outputs.base_sha }}
-          PLAN_REF: ${{ needs.preflight.outputs.ref }}
-        run: bash tools/ci/preflight-terraform-oci.sh recheck
-      - name: Download the rendered plan
-        id: download
-        if: needs.terraform.result == 'success'
+          MERGE_SHA: ${{ needs.preflight.outputs.merge_sha }}
+          MERGE_TREE: ${{ needs.preflight.outputs.merge_tree }}
+          TRUSTED_REF: ${{ needs.preflight.outputs.trusted_ref }}
+        run: |
+          mkdir "$RUNNER_TEMP/oci-plan-receipt"
+          python3 -I -B tools/ci/oci_plan.py receipt --repo "$GITHUB_REPOSITORY" \
+            --pr "$PR_NUMBER" --head "$HEAD_SHA" --base "$BASE_SHA" \
+            --merge "$MERGE_SHA" --tree "$MERGE_TREE" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow-sha "$TRUSTED_REF" --out "$RUNNER_TEMP/oci-plan-receipt/receipt.json"
+      - name: Upload the receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: oci-plan-receipt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oci-plan-receipt/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Publish the receipt on the PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ needs.preflight.outputs.pr }}
+        run: |
+          python3 -I -B tools/ci/oci_plan.py comment --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" \
+            --server-url "$GITHUB_SERVER_URL" --receipt "$RUNNER_TEMP/oci-plan-receipt/receipt.json"
+
+  # Production plan of the exact triggering master revision.
+  production-plan:
+    needs: preflight
+    if: needs.preflight.outputs.operation == 'deploy'
+    name: Production plan (${{ needs.preflight.outputs.trusted_ref }})
+    runs-on: ubuntu-24.04
+    environment: oci-terraform-plan
+    timeout-minutes: 90
+    permissions:
+      actions: read # recheck the protected environment settings
+      contents: read # trusted checkouts and the master ref
+      id-token: write # GitHub OIDC token for the plan identity
+    outputs:
+      changes: ${{ steps.plan.outputs.changes }}
+      artifact_id: ${{ steps.artifact.outputs.artifact-id }}
+      digest: ${{ steps.seal.outputs.digest }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: platform/config/clusters/oci
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: '0'
+      TF_LOG: 'OFF'
+      TF_WORKSPACE: default
+      TF_VAR_auth: SecurityToken
+      TF_VAR_config_file_profile: CI
+      OCI_OIDC_DOMAIN_URL: ${{ vars.OCI_OIDC_DOMAIN_URL }}
+      OCI_SESSION_HELPER: ${{ github.workspace }}/ci/tools/ci/oci-session.sh
+      OCI_PLAN_BUNDLE: ${{ github.workspace }}/ci/tools/ci/oci-plan-bundle.sh
+      OCI_IDENTITY: plan
+      OCI_OPERATION: deploy
+    steps:
+      - name: Checkout the trusted helpers
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.preflight.outputs.trusted_ref }}
+          path: ci
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Checkout the triggering master revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.preflight.outputs.trusted_ref }}
+          path: platform
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ needs.preflight.outputs.terraform }}
+          terraform_wrapper: false
+      - name: Install the pinned plan encryption tool
+        working-directory: ${{ github.workspace }}
+        run: bash "$OCI_PLAN_BUNDLE" install
+      - name: Terraform fmt
+        run: terraform fmt -check
+      - name: Recheck master and the environments before authentication
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+        run: bash ci/tools/ci/preflight-terraform-oci.sh recheck
+      - name: Authenticate to OCI with GitHub OIDC
+        id: identity
+        env:
+          OCI_OIDC_CLIENT_ID: ${{ vars.OCI_OIDC_CLIENT_ID }}
+          OCI_OIDC_CLIENT_SECRET: ${{ secrets.OCI_OIDC_CLIENT_SECRET }}
+          OCI_TENANCY_OCID: ${{ vars.OCI_TENANCY_OCID }}
+        run: bash "$OCI_SESSION_HELPER" start
+      - name: Terraform init
+        env:
+          STATE_BACKEND: ${{ vars.OCI_TERRAFORM_BACKEND }}
+        run: |
+          backend_args=(-backend-config=auth=SecurityToken -backend-config=config_file_profile=CI)
+          for key in bucket namespace key region; do
+            backend_args+=("-backend-config=$key=$(jq -er --arg key "$key" '.[$key]' <<< "$STATE_BACKEND")")
+          done
+          bash "$OCI_SESSION_HELPER" run init terraform init -input=false \
+            -lockfile=readonly -lock-timeout=5m -no-color "${backend_args[@]}"
+      - name: Terraform validate
+        run: bash "$OCI_SESSION_HELPER" run validate terraform validate -no-color
+      - name: Verify the existing platform state
+        id: state
+        run: |
+          bash "$OCI_SESSION_HELPER" run state terraform state list
+          if ! grep -qx 'oci_containerengine_cluster.this' "$OCI_SESSION_DIR/state.log"; then
+            echo 'The backend does not contain the existing OKE platform; refusing a new or unrelated state.' >&2
+            exit 1
+          fi
+          if awk '/(^|\.)oci_identity_/ && !/(^|\.)data\.oci_identity_/ { found = 1 } END { exit !found }' "$OCI_SESSION_DIR/state.log"; then
+            echo 'IAM resources must be managed in the manual bootstrap state, not the platform state.' >&2
+            exit 1
+          fi
+          bash "$OCI_SESSION_HELPER" run statepull terraform state pull
+          bash "$OCI_PLAN_BUNDLE" state-meta "$OCI_SESSION_DIR/statepull.log" >> "$GITHUB_OUTPUT"
+      - name: Terraform plan
+        id: plan
+        run: |
+          result=0
+          bash "$OCI_SESSION_HELPER" run plan terraform plan -input=false -no-color \
+            -lock-timeout=5m -detailed-exitcode \
+            -out="$OCI_SESSION_DIR/plan" || result=$?
+          case "$result" in
+            0) echo 'changes=false' >> "$GITHUB_OUTPUT"; echo 'OCI Terraform: no changes; nothing to apply.' ;;
+            2) echo 'changes=true' >> "$GITHUB_OUTPUT"; echo 'OCI Terraform: changes planned for review.' ;;
+            *) echo "OCI Terraform plan failed (exit $result)." >&2; exit "$result" ;;
+          esac
+      - name: Render the plan privately
+        if: steps.plan.outputs.changes == 'true'
+        run: bash "$OCI_SESSION_HELPER" run text terraform show -no-color "$OCI_SESSION_DIR/plan"
+      - name: Seal the production plan for review and apply
+        id: seal
+        if: steps.plan.outputs.changes == 'true'
+        env:
+          OCI_PLAN_RECIPIENTS: ${{ vars.OCI_PLAN_RECIPIENTS }}
+          LOCK_FILE: ${{ github.workspace }}/platform/config/clusters/oci/.terraform.lock.hcl
+          SOURCE_SHA: ${{ needs.preflight.outputs.trusted_ref }}
+          TF_VERSION: ${{ needs.preflight.outputs.terraform }}
+          STATE_LINEAGE: ${{ steps.state.outputs.lineage }}
+          STATE_SERIAL: ${{ steps.state.outputs.serial }}
+          PLAN_CHANGES: ${{ steps.plan.outputs.changes }}
+        run: bash "$OCI_PLAN_BUNDLE" seal production
+      - name: Upload only the encrypted plan
+        id: artifact
+        if: steps.plan.outputs.changes == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: oci-production-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.seal.outputs.path }}
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+      - name: Clean up OCI credentials and private Terraform files
+        if: always() && steps.identity.outcome == 'success'
+        working-directory: ${{ github.workspace }}
+        run: bash "$OCI_SESSION_HELPER" cleanup
+
+  # Scheduled only after the production plan exists; an independent
+  # maintainer approves this exact plan through the apply environment.
+  apply:
+    needs: [preflight, production-plan]
+    if: needs.production-plan.outputs.changes == 'true'
+    name: Apply the reviewed plan (${{ needs.preflight.outputs.trusted_ref }})
+    runs-on: ubuntu-24.04
+    environment: oci-terraform-apply
+    timeout-minutes: 90
+    permissions:
+      actions: read # deployment approvals, environments and the plan artifact
+      contents: read # trusted checkouts, master ref, OWNERS and commit authors
+      id-token: write # GitHub OIDC token for the apply identity
+      pull-requests: read # PRs associated with the deployed commit
+    defaults:
+      run:
+        shell: bash
+        working-directory: platform/config/clusters/oci
+    env:
+      TF_IN_AUTOMATION: 'true'
+      TF_INPUT: '0'
+      TF_LOG: 'OFF'
+      TF_WORKSPACE: default
+      TF_VAR_auth: SecurityToken
+      TF_VAR_config_file_profile: CI
+      OCI_OIDC_DOMAIN_URL: ${{ vars.OCI_OIDC_DOMAIN_URL }}
+      OCI_SESSION_HELPER: ${{ github.workspace }}/ci/tools/ci/oci-session.sh
+      OCI_PLAN_BUNDLE: ${{ github.workspace }}/ci/tools/ci/oci-plan-bundle.sh
+      OCI_IDENTITY: apply
+      OCI_OPERATION: deploy
+    steps:
+      - name: Checkout the trusted helpers
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.preflight.outputs.trusted_ref }}
+          path: ci
+          sparse-checkout: tools/ci
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Checkout the planned master revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.preflight.outputs.trusted_ref }}
+          path: platform
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ needs.preflight.outputs.terraform }}
+          terraform_wrapper: false
+      - name: Install the pinned plan encryption tool
+        working-directory: ${{ github.workspace }}
+        run: bash "$OCI_PLAN_BUNDLE" install
+      - name: Verify the independent apply approval
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRUSTED_REF: ${{ needs.preflight.outputs.trusted_ref }}
+        run: |
+          python3 -I -B ci/tools/ci/oci_plan.py apply-approval --repo "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" --sha "$TRUSTED_REF" \
+            --actor "$GITHUB_ACTOR" --actor "$GITHUB_TRIGGERING_ACTOR"
+      - name: Recheck master and the environments before authentication
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
+        run: bash ci/tools/ci/preflight-terraform-oci.sh recheck
+      - name: Download the reviewed plan
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          artifact-ids: ${{ needs.terraform.outputs.artifact_id }}
-          path: ${{ runner.temp }}/oci-plan-report
+          artifact-ids: ${{ needs.production-plan.outputs.artifact_id }}
+          path: ${{ runner.temp }}/oci-production-plan
           merge-multiple: true
-      - name: Publish the plan result
-        id: comment
-        if: "!cancelled() && steps.revision.outcome == 'success'"
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      - name: Verify and decrypt the reviewed plan
+        id: reviewed
+        working-directory: ${{ github.workspace }}
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pull_request }}
-          PLAN_READY: ${{ needs.terraform.result == 'success' && steps.download.outcome == 'success' }}
-          PLAN_PATH: ${{ runner.temp }}/oci-plan-report/plan.txt
-          PLAN_BODY: |
-            <!-- terraform-oci-plan -->
-            ### OCI Terraform plan
-
-            Head: `${{ github.event.pull_request.head.sha || needs.preflight.outputs.head_sha }}`
-            Base: `${{ needs.preflight.outputs.base_sha }}`
-
-            <details><summary>Show plan preview</summary>
-
-            <pre><!-- plan-preview --></pre>
-
-            </details>
-
-            [Complete text plan](${{ needs.terraform.outputs.artifact_url }}) · [Workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-          FAILURE_BODY: |
-            <!-- terraform-oci-plan -->
-            ### OCI Terraform plan failed
-
-            Head: `${{ github.event.pull_request.head.sha || needs.preflight.outputs.head_sha }}`
-
-            The plan or its report did not complete successfully.
-            [Workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
-        with:
-          script: |
-            const issue = {...context.repo, issue_number: Number(process.env.PR_NUMBER)};
-            let body = process.env.FAILURE_BODY;
-            let planned = false;
-            if (process.env.PLAN_READY === 'true') {
-              try {
-                const plan = require('node:fs').readFileSync(process.env.PLAN_PATH, 'utf8');
-                if (!plan.trim()) throw new Error('Empty plan');
-                const preview = plan.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c])).slice(0, 50000);
-                body = process.env.PLAN_BODY.replace('<!-- plan-preview -->', () => preview);
-                planned = true;
-              } catch {
-                core.warning('The rendered plan is missing or unreadable.');
-              }
-            }
-            const comments = await github.paginate(github.rest.issues.listComments, {...issue, per_page: 100});
-            const previous = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith('<!-- terraform-oci-plan -->'));
-            if (previous) {
-              await github.rest.issues.updateComment({...context.repo, comment_id: previous.id, body});
-            } else {
-              await github.rest.issues.createComment({...issue, body});
-            }
-            if (!planned) core.setFailed('The OCI Terraform plan is unavailable.');
-      - name: Report the plan status
-        if: "!cancelled()"
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+          OCI_PLAN_IDENTITY: ${{ secrets.OCI_PLAN_IDENTITY }}
+          EXPECTED_DIGEST: ${{ needs.production-plan.outputs.digest }}
+          LOCK_FILE: ${{ github.workspace }}/platform/config/clusters/oci/.terraform.lock.hcl
+          SOURCE_SHA: ${{ needs.preflight.outputs.trusted_ref }}
+          PLANNED_TERRAFORM: ${{ needs.preflight.outputs.terraform }}
+        run: |
+          TF_VERSION=$(terraform version -json | jq -er .terraform_version)
+          [[ "$TF_VERSION" == "$PLANNED_TERRAFORM" ]] || { echo 'Unexpected Terraform version.' >&2; exit 1; }
+          export TF_VERSION
+          bash "$OCI_PLAN_BUNDLE" open "$RUNNER_TEMP/oci-production-plan/plan.age"
+      - name: Authenticate to OCI with GitHub OIDC
+        id: identity
         env:
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || needs.preflight.outputs.head_sha }}
-          PLAN_STATE: ${{ steps.comment.outcome == 'success' && 'success' || 'failure' }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        with:
-          script: |
-            await github.rest.repos.createCommitStatus({
-              ...context.repo, sha: process.env.HEAD_SHA, state: process.env.PLAN_STATE,
-              context: 'Terraform OCI / plan', target_url: process.env.RUN_URL
-            });
-      - name: Fail when the plan report is unavailable
-        if: "!cancelled() && steps.comment.outcome != 'success'"
-        run: exit 1
+          OCI_OIDC_CLIENT_ID: ${{ vars.OCI_OIDC_CLIENT_ID }}
+          OCI_OIDC_CLIENT_SECRET: ${{ secrets.OCI_OIDC_CLIENT_SECRET }}
+          OCI_TENANCY_OCID: ${{ vars.OCI_TENANCY_OCID }}
+        run: bash "$OCI_SESSION_HELPER" start
+      - name: Terraform init
+        env:
+          STATE_BACKEND: ${{ vars.OCI_TERRAFORM_BACKEND }}
+        run: |
+          backend_args=(-backend-config=auth=SecurityToken -backend-config=config_file_profile=CI)
+          for key in bucket namespace key region; do
+            backend_args+=("-backend-config=$key=$(jq -er --arg key "$key" '.[$key]' <<< "$STATE_BACKEND")")
+          done
+          bash "$OCI_SESSION_HELPER" run init terraform init -input=false \
+            -lockfile=readonly -lock-timeout=5m -no-color "${backend_args[@]}"
+      - name: Verify the state the plan was made against
+        env:
+          STATE_LINEAGE: ${{ steps.reviewed.outputs.lineage }}
+          STATE_SERIAL: ${{ steps.reviewed.outputs.serial }}
+        run: |
+          bash "$OCI_SESSION_HELPER" run statepull terraform state pull
+          bash "$OCI_PLAN_BUNDLE" check-state "$OCI_SESSION_DIR/statepull.log" "$STATE_LINEAGE" "$STATE_SERIAL"
+      - name: Apply the reviewed saved plan
+        run: |
+          bash "$OCI_SESSION_HELPER" run apply terraform apply -input=false \
+            -json -lock-timeout=5m -parallelism=1 "$OCI_PLAN_DIR/plan"
+      - name: Clean up OCI credentials and private Terraform files
+        if: always()
+        working-directory: ${{ github.workspace }}
+        env:
+          IDENTITY_OUTCOME: ${{ steps.identity.outcome }}
+        run: |
+          if [[ "$IDENTITY_OUTCOME" == success ]]; then
+            bash "$OCI_SESSION_HELPER" cleanup
+          fi
+          bash "$OCI_PLAN_BUNDLE" cleanup

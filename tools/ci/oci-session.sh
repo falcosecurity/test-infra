@@ -7,11 +7,21 @@ umask 077
 # This helper is run from the trusted master checkout, never from a PR checkout.
 if [[ "${GITHUB_ACTIONS:-}" != true || "${GITHUB_REF:-}" != refs/heads/master ||
       "${GITHUB_REPOSITORY:-}" != falcosecurity/test-infra ||
-      ! "${GITHUB_EVENT_NAME:-}" =~ ^(push|workflow_dispatch|pull_request_target)$ ||
-      ( "${GITHUB_EVENT_NAME:-}" == pull_request_target && "${OCI_IDENTITY:-}" != plan ) ]]; then
+      "${GITHUB_WORKFLOW_REF:-}" != falcosecurity/test-infra/.github/workflows/terraform-oci.yml@refs/heads/master ]]; then
   echo 'OCI sessions require the upstream master workflow.' >&2
   exit 1
 fi
+# Plan identity: an approved master dispatch plan or a production plan.
+# Apply identity: only the separately approved apply job of a deployment.
+case "${GITHUB_EVENT_NAME:-}:${OCI_OPERATION:-}:${GITHUB_JOB:-}:${OCI_IDENTITY:-}" in
+  workflow_dispatch:plan:plan:plan) ;;
+  push:deploy:production-plan:plan | workflow_dispatch:deploy:production-plan:plan) ;;
+  push:deploy:apply:apply | workflow_dispatch:deploy:apply:apply) ;;
+  *)
+    echo 'This OCI identity is not permitted for this event, operation and job.' >&2
+    exit 1
+    ;;
+esac
 [[ -n "${RUNNER_TEMP:-}" && -d "$RUNNER_TEMP" ]]
 trap 'echo "OCI session failed; private diagnostics withheld." >&2' ERR
 trap 'exit 130' INT
