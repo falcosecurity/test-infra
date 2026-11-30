@@ -33,7 +33,7 @@ RUN = 35240681035
 ATTEMPT = 1
 OWNERS = "approvers:\n  - maintainer1\n  - maintainer2\n  - author1\nemeritus_approvers:\n  - old\n"
 SUMMARY = oci_plan.summary_bytes({"schema": "oci-plan-summary/v1",
-                                  "counts": {"create": 0, "update": 1, "delete": 0, "replace": 0, "forget": 0},
+                                  "counts": {"create": 0, "update": 1, "delete": 0, "replace": 0},
                                   "resources": [{"address": "oci_core_vcn.this", "action": "update", "instances": 1}]})
 DIGEST = hashlib.sha256(SUMMARY).hexdigest()
 PROW = """branch-protection:
@@ -759,7 +759,9 @@ class AdmissionTest(FakeServerTest):
                 self.set_receipt(**{key: value})
                 self.assertEqual(self.admission(), 1)
         FakeGitHub.routes = base_routes(self.server)
-        other = oci_plan.summary_bytes(dict(json.loads(SUMMARY), resources=[]))
+        other = oci_plan.summary_bytes(dict(json.loads(SUMMARY), counts={"create": 0, "update": 0,
+                                                                       "delete": 0, "replace": 0},
+                                            resources=[]))
         FakeGitHub.routes["/blob/12"] = zipped("summary.json", other)
         self.assertEqual(self.admission(), 1, "another plan summary")
         FakeGitHub.routes["/blob/12"] = zipped("summary.json", SUMMARY.replace(b"\n", b" \n"))
@@ -1086,16 +1088,14 @@ class SummaryTest(unittest.TestCase):
             self.change("data.oci_identity_availability_domains.this", ["read"], mode="data",
                         kind="oci_identity_availability_domains"),
             self.change("oci_core_vcn.same", ["no-op"], name="same"),
-            self.change("oci_core_vcn.gone", ["forget"], name="gone"),
         ], "output_changes": {"kubeconfig": {"after": self.SENTINEL}}}
         code, summary, _ = self.summarize(plan)
         self.assertEqual(code, 0)
-        self.assertEqual(summary["counts"], {"create": 1, "update": 1, "delete": 2, "replace": 2, "forget": 1})
+        self.assertEqual(summary["counts"], {"create": 1, "update": 1, "delete": 2, "replace": 2})
         self.assertEqual([(r["address"], r["action"], r["instances"]) for r in summary["resources"]], [
             ("module.m[…].oci_core_subnet.a", "delete", 1),
             ("oci_artifacts_container_repository.this[…]", "create", 1),
             ("oci_containerengine_node_pool.fixed[…]", "replace", 2),
-            ("oci_core_vcn.gone", "forget", 1),
             ("oci_core_vcn.old (deposed)", "delete", 1),
             ("oci_core_vcn.this", "update", 1)])
 
@@ -1112,10 +1112,12 @@ class SummaryTest(unittest.TestCase):
 
     def test_unrecognized_plans_hold(self):
         cases = {
-            "unknown action": [self.change("oci_core_vcn.this", ["move"])],
+            "unknown action": [self.change("oci_core_vcn.this", [self.SENTINEL])],
+            "state-only removal": [self.change("oci_core_vcn.this", ["forget"])],
             "actions missing": [{"address": "x", "mode": "managed", "type": "oci_core_vcn", "name": "this",
                                  "change": {}}],
             "bad type": [self.change("x", ["create"], kind="oci core")],
+            "newline in name": [self.change("x", ["create"], name="this\n")],
             "bad mode": [self.change("x", ["create"], mode="ephemeral")],
             "bad module": [self.change("x", ["create"], module_address="module.a.b")],
             "not a list": "nope",
@@ -1124,6 +1126,25 @@ class SummaryTest(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(self.summarize({"resource_changes": changes})[0], 2)
         self.assertEqual(self.summarize(["not", "a", "plan"])[0], 2)
+
+    def test_summary_reader_refuses_private_or_inconsistent_fields(self):
+        valid = json.loads(SUMMARY)
+        row = valid["resources"][0]
+        cases = {
+            "extra top-level field": dict(valid, values=self.SENTINEL),
+            "extra resource field": dict(valid, resources=[dict(row, before=self.SENTINEL)]),
+            "raw instance key": dict(valid, resources=[dict(row, address=f'oci_core_vcn.this["{self.SENTINEL}"]')]),
+            "unexpected action": dict(valid, resources=[dict(row, action=self.SENTINEL)]),
+            "non-integer instances": dict(valid, resources=[dict(row, instances=True)]),
+            "counter mismatch": dict(valid, resources=[dict(row, instances=2)]),
+            "duplicate entry": dict(valid, resources=[row, row]),
+        }
+        self.assertEqual(oci_plan.read_summary(SUMMARY), valid)
+        for name, summary in cases.items():
+            with self.subTest(name):
+                with self.assertRaises(oci_plan.Incomplete) as error:
+                    oci_plan.read_summary(oci_plan.summary_bytes(summary))
+                self.assertNotIn(self.SENTINEL, str(error.exception))
 
 
 class ApplyApprovalTest(FakeServerTest):
