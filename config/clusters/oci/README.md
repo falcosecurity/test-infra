@@ -38,12 +38,17 @@ instead of re-running.
    downloads the encrypted artifact, checks its digest, decrypts and inspects
    the plan, then approves the run's `oci-plan-admission` deployment and
    re-runs the PR's `oci-plan-admission` check. The check compares the PR merge
-   tree with master: a platform change needs such an approved plan run of the
-   current head, base and merge tree; a privileged workflow, helper, gate or
-   ownership change needs an approved `operation=approve` (or plan) run; a
-   bootstrap change stays held. A new head or master change needs a new run.
-   Deployment approvals cannot be withdrawn: to stop a merge, request changes
-   on the PR or `/hold` it; both block at the merge itself.
+   tree with master: a platform change needs the newest plan request of the
+   current head to be such an approved run of the current head, base and merge
+   tree; a privileged workflow, helper, gate or ownership change needs the
+   newest `operation=approve` or plan request to be approved; a bootstrap
+   change stays held. A new head or master change needs a new request.
+   The check decides when it runs: a newer request, an expired receipt (seven
+   days) or a missing identity refuses the next evaluation, but does not
+   re-run the check on its own. To stop a merge, or before replacing an
+   admitted plan, a maintainer submits a blocking **Request changes** review
+   and confirms the PR reports the block; they approve again only after a
+   fresh admission. A Prow `/hold` only keeps the PR out of the Tide queue.
 3. **Deployment.** A master push, or `operation=deploy` on master, plans that
    exact revision with the plan identity after the `oci-terraform-plan`
    approval. If it has changes, the apply job waits for an independent

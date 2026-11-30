@@ -412,7 +412,7 @@ class AdmissionTest(FakeServerTest):
     def test_platform_change_needs_a_plan(self):
         self.make_approve_run()
         self.assertEqual(self.admission(), 1, "an approve request cannot admit a platform change")
-        self.assertIn("approves without a plan", self.last_output)
+        self.assertIn("Waiting for an admitted request", self.last_output)
 
     def test_privileged_change_admitted_by_an_approve_or_plan_run(self):
         self.set_merge({"tools/ci/oci-session.sh": "x"})
@@ -459,12 +459,68 @@ class AdmissionTest(FakeServerTest):
         runs["workflow_runs"][0] = dict(runs["workflow_runs"][0], display_title=f"OCI plan PR #8 at {HEAD}")
         self.assertEqual(self.admission(), 1)
 
-    def test_superseding_runs_neither_admit_nor_withdraw(self):
-        runs = FakeGitHub.routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
-        newer = dict(self.run_route(), id=RUN + 5, status="in_progress", conclusion=None)
-        runs["workflow_runs"].insert(0, newer)
+    def runs_list(self):
+        return FakeGitHub.routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
+
+    def test_the_newest_plan_request_decides(self):
+        newer = RUN + 5
+        base = dict(self.run_route(), id=newer)
+        cases = {
+            "in progress": (dict(base, status="in_progress", conclusion=None), [admission_approval()]),
+            "failed": (dict(base, conclusion="failure"), [admission_approval()]),
+            "cancelled": (dict(base, conclusion="cancelled"), []),
+            "rejected": (base, [admission_approval(state="rejected")]),
+        }
+        for name, (run, approvals) in cases.items():
+            with self.subTest(name):
+                FakeGitHub.routes = base_routes(self.server)
+                self.runs_list()["workflow_runs"].insert(0, run)
+                FakeGitHub.routes[f"{R}/actions/runs/{newer}/approvals"] = approvals
+                self.assertEqual(self.admission(), 1, "an older approved plan does not admit")
+                self.assertIn("newest request", self.last_output)
+
+    def test_a_newer_approve_request_does_not_supersede_a_platform_plan(self):
+        self.runs_list()["workflow_runs"].insert(0, dict(self.run_route(), id=RUN + 5,
+                                                         display_title=f"OCI approve PR #7 at {HEAD}"))
         self.assertEqual(self.admission(), 0, self.last_output)
         self.assertIn(f"run {RUN}", self.last_output)
+
+    def test_runs_for_other_heads_do_not_supersede(self):
+        self.runs_list()["workflow_runs"].insert(0, dict(self.run_route(), id=RUN + 5,
+                                                         display_title=f"OCI plan PR #7 at {OLD}"))
+        self.assertEqual(self.admission(), 0, self.last_output)
+
+    def test_a_newer_request_during_evaluation_is_refused(self):
+        key = f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"
+        original = FakeGitHub.routes[key]
+        calls = []
+
+        def growing(_):
+            calls.append(1)
+            if len(calls) == 1:
+                return original
+            newer = dict(original["workflow_runs"][0], id=RUN + 9, status="queued", conclusion=None)
+            return {"workflow_runs": [newer] + original["workflow_runs"]}
+        FakeGitHub.routes[key] = growing
+        self.assertEqual(self.admission(), 1)
+        self.assertIn("newer request", self.last_output)
+
+    def test_missing_identities_hold(self):
+        cases = {
+            "PR author": lambda r: r[f"{R}/pulls/7"].pop("user"),
+            "PR author login": lambda r: r[f"{R}/pulls/7"].__setitem__("user", {"login": None}),
+            "dispatcher": lambda r: [run.pop("triggering_actor", None) for run in
+                                     [r[f"{R}/actions/runs/{RUN}"]] + r[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]["workflow_runs"]],
+            "approver": lambda r: r.__setitem__(f"{R}/actions/runs/{RUN}/approvals",
+                                                [{"state": "approved", "user": None,
+                                                  "environments": [{"name": "oci-plan-admission"}]}]),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name):
+                FakeGitHub.routes = base_routes(self.server)
+                mutate(FakeGitHub.routes)
+                self.assertEqual(self.admission(), 2, self.last_output)
+                self.assertIn("identity", self.last_output)
 
     def test_receipt_and_artifact_must_match_the_current_tuple(self):
         for key, value in (("head_sha", OLD), ("merge_tree", OLD), ("pull_request", 8), ("kind", "approve"),
@@ -734,6 +790,14 @@ class ApplyApprovalTest(FakeServerTest):
         self.assertEqual(self.apply_approval(), 1, "plan approval only")
         FakeGitHub.routes[approvals] = [approved]
         self.assertEqual(self.apply_approval(actor="maintainer2"), 1, "approver triggered the run")
+
+    def test_missing_pr_author_identity_holds_the_apply(self):
+        FakeGitHub.routes[f"{R}/commits/{MASTER}/pulls"] = [{"user": None}]
+        self.assertEqual(self.apply_approval(), 2)
+        FakeGitHub.routes[f"{R}/commits/{MASTER}/pulls"] = [{"user": {"login": "author1"}}]
+        FakeGitHub.routes[f"{R}/actions/runs/{RUN}/approvals"] = [
+            {"state": "approved", "user": {}, "environments": [{"name": "oci-terraform-apply"}]}]
+        self.assertEqual(self.apply_approval(), 2)
 
     def test_only_the_first_attempt_may_apply(self):
         self.assertEqual(self.apply_approval(attempt="2"), 1)
