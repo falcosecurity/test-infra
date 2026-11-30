@@ -319,6 +319,103 @@ class GitHub:
         return body
 
 
+# Strict readers for GitHub records -----------------------------------------
+# Every field the decisions read is validated here; a missing, mistyped or
+# ambiguous field raises Incomplete, so the PR is held (exit 2).
+
+GIT_MODES = {"blob": {"100644", "100755", "120000"}, "tree": {"040000"}, "commit": {"160000"}}
+REVIEW_STATES = {"APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"}
+
+
+def need_dict(value, what):
+    if not isinstance(value, dict):
+        raise Incomplete(f"Unreadable {what}")
+    return value
+
+
+def need_field(record, key, pattern=None, kind=str, what="record"):
+    value = need_dict(record, what).get(key)
+    if kind is int:
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise Incomplete(f"Missing or invalid {key} in {what}")
+    elif not isinstance(value, kind) or (kind is str and (not value or (pattern and not pattern.match(value)))):
+        raise Incomplete(f"Missing or invalid {key} in {what}")
+    return value
+
+
+def need_login(user, what, allow_bot=False):
+    """A present GitHub identity with an explicit account type; logins lower-cased.
+
+    Only an author may be a GitHub App bot (type Bot, login ending in [bot]);
+    dispatchers and approvers must be user accounts (type User)."""
+    user = need_dict(user, f"{what} identity")
+    login, kind = user.get("login"), user.get("type")
+    if isinstance(login, str) and LOGIN_RE.match(login) and kind == "User":
+        return login.lower()
+    if allow_bot and isinstance(login, str) and BOT_LOGIN_RE.match(login) and kind == "Bot":
+        return login
+    raise Incomplete(f"Missing or invalid {what} identity")
+
+
+def pr_record(pr, number):
+    """The PR fields the gate reads, validated; base.ref decides applicability."""
+    pr = need_dict(pr, "pull request")
+    if need_field(pr, "number", kind=int, what="pull request") != int(number):
+        raise Incomplete("The API returned another pull request")
+    for key in ("state",):
+        need_field(pr, key, what="pull request")
+    base, head = need_dict(pr.get("base"), "PR base"), need_dict(pr.get("head"), "PR head")
+    need_field(base, "ref", what="PR base")
+    need_field(base, "sha", SHA_RE, what="PR base")
+    need_field(need_dict(base.get("repo"), "PR base repository"), "full_name", what="PR base repository")
+    need_field(head, "sha", SHA_RE, what="PR head")
+    if head.get("repo") is not None:  # a deleted fork has no head repository
+        need_field(need_dict(head["repo"], "PR head repository"), "full_name", what="PR head repository")
+    if pr.get("mergeable") not in (True, False, None):
+        raise Incomplete("Invalid mergeable state")
+    merge = pr.get("merge_commit_sha")
+    if merge is not None and not (isinstance(merge, str) and SHA_RE.match(merge)):
+        raise Incomplete("Invalid test merge commit")
+    need_login(pr.get("user"), "PR author", allow_bot=True)
+    return pr
+
+
+def review_record(review):
+    review = need_dict(review, "review")
+    need_field(review, "id", kind=int, what="review")
+    if review.get("state") not in REVIEW_STATES:
+        raise Incomplete("Unknown review state")
+    need_field(review, "commit_id", SHA_RE, what="review")
+    return review, need_login(review.get("user"), "reviewer", allow_bot=True)
+
+
+def approval_records(approvals, environment):
+    """Run review history: every entry is validated; returns (state, login) for one environment."""
+    if not isinstance(approvals, list):
+        raise Incomplete("Cannot read the deployment approvals")
+    result = []
+    for entry in approvals:
+        entry = need_dict(entry, "deployment approval")
+        environments = entry.get("environments")
+        if not isinstance(environments, list) or not environments:
+            raise Incomplete("A deployment approval names no environment")
+        names = [need_field(e, "name", what="approval environment") for e in environments]
+        if entry.get("state") not in ("approved", "rejected"):
+            raise Incomplete("Unknown deployment approval state")
+        login = need_login(entry.get("user"), "deployment reviewer")
+        if environment in names:
+            result.append((entry["state"], login))
+    return result
+
+
+def run_record(run, what="workflow run"):
+    run = need_dict(run, what)
+    need_field(run, "id", kind=int, what=what)
+    need_field(run, "run_number", kind=int, what=what)
+    need_field(run, "display_title", what=what)
+    return run
+
+
 class Checks:
     def __init__(self, gh, repo):
         if repo != REPOSITORY:
@@ -338,18 +435,21 @@ class Checks:
     def pull(self, number, wait_mergeable=True):
         pr = None
         for _ in range(4 if wait_mergeable else 1):
-            pr = self.gh.get(f"{self.base}/pulls/{number}")
+            pr = pr_record(self.gh.get(f"{self.base}/pulls/{number}"), number)
             if pr.get("mergeable") is not None or not wait_mergeable:
                 break
             time.sleep(3)
         return pr
 
     def commit(self, sha):
-        commit = self.gh.get(f"{self.base}/git/commits/{sha}")
-        parents = [p.get("sha") for p in commit.get("parents", [])]
-        tree = commit.get("tree", {}).get("sha")
-        if not isinstance(tree, str) or not SHA_RE.match(tree):
-            raise Incomplete(f"Cannot read the tree of {sha}")
+        commit = need_dict(self.gh.get(f"{self.base}/git/commits/{sha}"), "commit")
+        if commit.get("sha") not in (None, sha):
+            raise Incomplete(f"The API returned another commit than {sha}")
+        parents = commit.get("parents")
+        if not isinstance(parents, list):
+            raise Incomplete(f"Cannot read the parents of {sha}")
+        parents = [need_field(p, "sha", SHA_RE, what="commit parent") for p in parents]
+        tree = need_field(need_dict(commit.get("tree"), "commit tree"), "sha", SHA_RE, what="commit tree")
         return parents, tree
 
     def tree(self, sha):
@@ -361,10 +461,14 @@ class Checks:
             raise Incomplete(f"Tree {sha} is truncated or unreadable")
         entries = {}
         for item in data["tree"]:
+            item = need_dict(item, f"entry of tree {sha}")
             name, kind, mode, obj = item.get("path"), item.get("type"), item.get("mode"), item.get("sha")
-            if not (isinstance(name, str) and name and "/" not in name and kind in ("blob", "tree", "commit")
+            if not (isinstance(name, str) and name and "/" not in name and name not in (".", "..")
+                    and kind in GIT_MODES and mode in GIT_MODES[kind]
                     and isinstance(obj, str) and SHA_RE.match(obj)):
                 raise Incomplete(f"Unexpected entry in tree {sha}")
+            if name in entries:
+                raise Incomplete(f"Duplicate entry {name!r} in tree {sha}")
             entries[name] = (kind, mode, obj)
         return entries
 
@@ -387,17 +491,27 @@ class Checks:
         return changes
 
     def blob_text(self, entry):
+        """A regular file's text; None for an absent or non-regular side (treated as changed)."""
         if entry is None or entry[0] != "blob" or entry[1] != "100644":
             return None
-        data = self.gh.get(f"{self.base}/git/blobs/{entry[2]}")
+        data = need_dict(self.gh.get(f"{self.base}/git/blobs/{entry[2]}"), "blob")
+        if data.get("sha") != entry[2] or data.get("encoding") != "base64" or not isinstance(data.get("content"), str):
+            raise Incomplete(f"Cannot read blob {entry[2]}")
         try:
-            return base64.b64decode(data.get("content", ""), validate=False).decode()
-        except (ValueError, UnicodeDecodeError):
+            raw = base64.b64decode(data["content"], validate=False)
+        except ValueError:
+            raise Incomplete(f"Cannot decode blob {entry[2]}") from None
+        if hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest() != entry[2]:
+            raise Incomplete(f"Blob {entry[2]} does not match its content")
+        try:
+            return raw.decode()
+        except UnicodeDecodeError:
             return None
 
     def approvers(self, ref):
-        content = self.gh.get(f"{self.base}/contents/OWNERS", {"ref": ref})
-        if content.get("type") != "file" or content.get("encoding") != "base64":
+        content = need_dict(self.gh.get(f"{self.base}/contents/OWNERS", {"ref": ref}), "OWNERS")
+        if content.get("type") != "file" or content.get("encoding") != "base64" \
+                or not isinstance(content.get("content"), str):
             raise Incomplete("Cannot read OWNERS")
         try:
             text = base64.b64decode(content.get("content", ""), validate=False).decode()
@@ -406,15 +520,18 @@ class Checks:
         return parse_owners(text)
 
     def reviews(self, number):
-        return self.gh.paginate(f"{self.base}/pulls/{number}/reviews")
+        """Reviews in submission order, each validated: [(review, login)]."""
+        return [review_record(r) for r in self.gh.paginate(f"{self.base}/pulls/{number}/reviews")]
 
     def environment(self, name):
-        env = self.gh.get(f"{self.base}/environments/{name}")
+        env = need_dict(self.gh.get(f"{self.base}/environments/{name}"), f"environment {name}")
+        if env.get("name") not in (None, name):
+            raise Incomplete(f"The API returned another environment than {name}")
         rules = env.get("protection_rules")
         if not isinstance(rules, list):
             raise Incomplete(f"Cannot read the {name} protection rules")
         problems = []
-        unknown = sorted({str(r.get("type")) for r in rules} - ENVIRONMENT_RULES)
+        unknown = sorted({str(need_dict(r, "protection rule").get("type")) for r in rules} - ENVIRONMENT_RULES)
         if unknown:
             problems.append("unexpected protection rules " + ", ".join(unknown))
         reviewer_rules = [r for r in rules if r.get("type") == "required_reviewers"]
@@ -432,8 +549,8 @@ class Checks:
         if env.get("deployment_branch_policy") != {"protected_branches": False, "custom_branch_policies": True}:
             problems.append("deployments are not limited to selected branches")
         else:
-            policies = self.gh.get(f"{self.base}/environments/{name}/deployment-branch-policies",
-                                   {"per_page": 100})
+            policies = need_dict(self.gh.get(f"{self.base}/environments/{name}/deployment-branch-policies",
+                                             {"per_page": 100}), f"{name} branch policies")
             items = policies.get("branch_policies")
             if not isinstance(items, list) or policies.get("total_count") != len(items):
                 raise Incomplete(f"Cannot read the {name} deployment branch policies")
@@ -446,24 +563,20 @@ class Checks:
     @staticmethod
     def latest_decisions(reviews):
         latest = {}
-        for review in reviews:
-            login = (review.get("user") or {}).get("login", "").lower()
-            if login and review.get("state") in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
+        for review, login in reviews:
+            if review["state"] in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
                 latest[login] = review
         return latest
 
     def independent_approvals(self, pr, reviews, approvers, head):
-        """Current-head APPROVED reviews by eligible approvers other than the author."""
+        """Current-head APPROVED reviews by human OWNERS approvers other than the author."""
         author = need_login(pr.get("user"), "PR author", allow_bot=True)
         latest = self.latest_decisions(reviews)
         result = []
-        for review in reviews:
-            user = review.get("user") or {}
-            login = user.get("login", "").lower()
-            if (review.get("state") == "APPROVED" and review.get("commit_id") == head
-                    and user.get("type") == "User" and login in approvers
-                    and login != author
-                    and (latest.get(login) or {}).get("state") == "APPROVED"):
+        for review, login in reviews:
+            if (review["state"] == "APPROVED" and review["commit_id"] == head
+                    and review["user"]["type"] == "User" and login in approvers and login != author
+                    and latest[login]["state"] == "APPROVED"):
                 result.append(review)
         return result
 
@@ -534,13 +647,22 @@ def need(value, pattern, name):
 def read_artifact(gh, repo, run_id, name, member):
     artifacts = gh.paginate(f"/repos/{repo}/actions/runs/{run_id}/artifacts",
                             {"name": name}, key="artifacts")
-    artifacts = [a for a in artifacts if a.get("name") == name]
+    artifacts = [need_dict(a, "artifact") for a in artifacts]
+    if any(not isinstance(a.get("name"), str) for a in artifacts):
+        raise Incomplete(f"An artifact of run {run_id} has no name")
+    artifacts = [a for a in artifacts if a["name"] == name]
     if len(artifacts) != 1:
         raise Refused(f"Expected exactly one {name} artifact in run {run_id}")
     artifact = artifacts[0]
-    if artifact.get("expired") is not False:
+    artifact_id = need_field(artifact, "id", kind=int, what="artifact")
+    if need_field(need_dict(artifact.get("workflow_run"), "artifact run"), "id", kind=int,
+                  what="artifact run") != int(run_id):
+        raise Incomplete(f"Artifact {name} does not belong to run {run_id}")
+    if artifact.get("expired") is True:
         raise Refused(f"Artifact {name} of run {run_id} has expired; dispatch a new request")
-    blob = gh.download(f"/repos/{repo}/actions/artifacts/{int(artifact['id'])}/zip")
+    if artifact.get("expired") is not False:
+        raise Incomplete(f"Artifact {name} has no expiry state")
+    blob = gh.download(f"/repos/{repo}/actions/artifacts/{artifact_id}/zip")
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
             names = archive.namelist()
@@ -568,24 +690,20 @@ class Decision:
         self.admitted, self.scope, self.reason = admitted, scope, reason
 
 
-def need_login(user, what, allow_bot=False):
-    """A present, well-formed GitHub login, lower-cased; missing identity holds the PR.
-
-    Only an author may be a GitHub App bot (type Bot, login ending in [bot]);
-    dispatchers and approvers must be user accounts."""
-    login = user.get("login") if isinstance(user, dict) else None
-    if isinstance(login, str) and LOGIN_RE.match(login) and user.get("type", "User") == "User":
-        return login.lower()
-    if allow_bot and isinstance(login, str) and BOT_LOGIN_RE.match(login) and user.get("type") == "Bot":
-        return login
-    raise Incomplete(f"Missing or invalid {what} identity")
-
-
 def request_runs(gh, repo, titles):
-    """Dispatch runs of the OCI workflow whose title is one of `titles` (bounded scan)."""
-    runs = gh.paginate(f"/repos/{repo}/actions/workflows/terraform-oci.yml/runs",
-                       {"event": "workflow_dispatch", "branch": BRANCH}, key="workflow_runs", limit=10)
-    return [r for r in runs if r.get("display_title") in titles]
+    """Dispatch runs of the OCI workflow whose title is one of `titles` (bounded scan).
+
+    Every listed run must be classifiable (ID, run number, title) and match the
+    query; a run that cannot be classified could be a newer request, so it holds."""
+    runs = [run_record(r, "dispatch run") for r in gh.paginate(
+        f"/repos/{repo}/actions/workflows/terraform-oci.yml/runs",
+        {"event": "workflow_dispatch", "branch": BRANCH}, key="workflow_runs", limit=30)]
+    if any(r.get("event") != "workflow_dispatch" or r.get("head_branch") != BRANCH for r in runs):
+        raise Incomplete("The run listing returned a run outside the dispatch query")
+    for key in ("id", "run_number"):
+        if len({r[key] for r in runs}) != len(runs):
+            raise Incomplete(f"Dispatch runs share a {key}; the request order is ambiguous")
+    return [r for r in runs if r["display_title"] in titles]
 
 
 def decisive_run(gh, repo, pr_number, head, scope):
@@ -596,39 +714,29 @@ def decisive_run(gh, repo, pr_number, head, scope):
     run ID is only an identifier. A missing or repeated run number holds."""
     kinds = ("plan",) if scope == "platform" else REQUEST_KINDS
     runs = request_runs(gh, repo, {run_title(kind, pr_number, head) for kind in kinds})
-    if not runs:
-        return None
-    numbers = []
-    for run in runs:
-        need(str(run.get("id")), RUN_ID_RE, "run ID")
-        number = run.get("run_number")
-        if not isinstance(number, int) or isinstance(number, bool) or number < 1:
-            raise Incomplete(f"Run {run.get('id')} has no valid run number; the request order is unknown")
-        numbers.append(number)
-    if len(set(numbers)) != len(numbers):
-        raise Incomplete("Request runs share a run number; the request order is ambiguous")
-    return max(runs, key=lambda r: r["run_number"])
+    return max(runs, key=lambda r: r["run_number"]) if runs else None
 
 
 def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_plan):
     """Return the admitting approver if this request run is current, approved evidence."""
     repo = checks.repo
-    run_id = need(str(run.get("id")), RUN_ID_RE, "run ID")
-    kind = "plan" if run.get("display_title") == run_title("plan", pr["number"], head) else "approve"
+    run_id = str(run["id"])
+    kind = "plan" if run["display_title"] == run_title("plan", pr["number"], head) else "approve"
     if need_plan and kind != "plan":
         raise Refused(f"Run {run_id} approves without a plan; platform changes need an approved plan")
     if not (run.get("path") == WORKFLOW_PATH and run.get("event") == "workflow_dispatch"
             and run.get("head_branch") == BRANCH and run.get("status") == "completed"
-            and run.get("conclusion") == "success" and str(run.get("run_attempt")) == "1"
+            and run.get("conclusion") == "success" and run.get("run_attempt") == 1
             and (run.get("repository") or {}).get("full_name") == repo):
         raise Refused(f"Run {run_id} is not a successful first-attempt master request")
-    workflow_sha = need(run.get("head_sha"), SHA_RE, "run revision")
-    if gh.get(f"/repos/{repo}/compare/{workflow_sha}...{master}").get("status") not in ("ahead", "identical"):
+    workflow_sha = need_field(run, "head_sha", SHA_RE, what="request run")
+    compare = need_dict(gh.get(f"/repos/{repo}/compare/{workflow_sha}...{master}"), "comparison")
+    if compare.get("status") not in ("ahead", "identical"):
         raise Refused(f"Run {run_id} did not use a master revision")
     try:
         receipt = json.loads(read_artifact(gh, repo, run_id, receipt_artifact(1), "receipt.json"))
     except ValueError:
-        raise Refused(f"The receipt of run {run_id} is unreadable") from None
+        raise Incomplete(f"The receipt of run {run_id} is unreadable") from None
     digest = None
     if kind == "plan":
         encrypted = read_artifact(gh, repo, run_id, plan_artifact(run_id, 1), PLAN_MEMBER)
@@ -638,15 +746,12 @@ def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_p
     if receipt != expected:
         differing = sorted(k for k in set(expected) | set(receipt) if receipt.get(k) != expected.get(k))
         raise Refused(f"Run {run_id} does not match the current tuple ({', '.join(differing)})")
-    approvals = gh.get(f"/repos/{repo}/actions/runs/{run_id}/approvals")
-    if not isinstance(approvals, list):
-        raise Incomplete(f"Cannot read the approvals of run {run_id}")
-    relevant = [a for a in approvals if any(e.get("name") == ADMISSION_ENVIRONMENT for e in a.get("environments") or [])]
+    relevant = approval_records(gh.get(f"/repos/{repo}/actions/runs/{run_id}/approvals"), ADMISSION_ENVIRONMENT)
     excluded = {need_login(pr.get("user"), "PR author", allow_bot=True),
                 need_login(run.get("triggering_actor"), "run dispatcher")}
-    if not relevant or any(a.get("state") != "approved" for a in relevant):
+    if not relevant or any(state != "approved" for state, _ in relevant):
         raise Refused(f"Run {run_id} has no {ADMISSION_ENVIRONMENT} approval, or a rejection")
-    logins = {need_login(a.get("user"), "admission approver") for a in relevant}
+    logins = {login for _, login in relevant}
     if not logins <= approvers or logins & excluded:
         raise Refused(f"Run {run_id} was not approved by an independent OWNERS approver")
     return run_id, kind, digest, sorted(logins)
@@ -867,31 +972,29 @@ def cmd_apply_approval(args, gh):
     run_id = need(args.run_id, RUN_ID_RE, "run ID")
     attempt = need(args.attempt, ATTEMPT_RE, "run attempt")
     sha = need(args.sha, SHA_RE, "deployed SHA")
-    run = gh.get(f"/repos/{args.repo}/actions/runs/{run_id}")
-    if attempt != "1" or str(run.get("run_attempt")) != "1" or run.get("head_sha") != sha \
-            or run.get("path") != WORKFLOW_PATH:
-        raise Refused("A production apply runs only in the first attempt of its own deployment run")
+    run = need_dict(gh.get(f"/repos/{args.repo}/actions/runs/{run_id}"), "deployment run")
+    if not (attempt == "1" and run.get("run_attempt") == 1 and run.get("id") == int(run_id)
+            and run.get("head_sha") == sha and run.get("path") == WORKFLOW_PATH
+            and run.get("head_branch") == BRANCH and run.get("event") in ("push", "workflow_dispatch")
+            and (run.get("repository") or {}).get("full_name") == args.repo):
+        raise Refused("A production apply runs only in the first attempt of its own master deployment run")
     approvers = checks.approvers(sha)
     excluded = {need(a, LOGIN_RE, "actor").lower() for a in args.actor}
-    commit = gh.get(f"/repos/{args.repo}/commits/{sha}")
+    commit = need_dict(gh.get(f"/repos/{args.repo}/commits/{sha}"), "commit")
+    if commit.get("sha") != sha:
+        raise Incomplete(f"The API returned another commit than {sha}")
     for key in ("author", "committer"):
-        login = (commit.get(key) or {}).get("login")
-        if login and login != "web-flow":
-            excluded.add(login.lower())
+        if commit.get(key) is not None:  # null when the email has no GitHub account
+            excluded.add(need_login(commit[key], f"commit {key}", allow_bot=True))
     for pull in gh.paginate(f"/repos/{args.repo}/commits/{sha}/pulls"):
-        excluded.add(need_login(pull.get("user"), "PR author", allow_bot=True))
-    approvals = gh.get(f"/repos/{args.repo}/actions/runs/{run_id}/approvals")
-    if not isinstance(approvals, list):
-        raise Incomplete("Cannot read the deployment approvals")
-    relevant = [a for a in approvals
-                if any(e.get("name") == "oci-terraform-apply" for e in a.get("environments", []))]
-    approved = [a for a in relevant if a.get("state") == "approved"]
-    if not approved or len(approved) != len(relevant):
+        excluded.add(need_login(need_dict(pull, "pull request").get("user"), "PR author", allow_bot=True))
+    relevant = approval_records(gh.get(f"/repos/{args.repo}/actions/runs/{run_id}/approvals"),
+                                "oci-terraform-apply")
+    if not relevant or any(state != "approved" for state, _ in relevant):
         raise Refused("The production apply needs an approval and no rejection")
-    for approval in approved:
-        login = need_login(approval.get("user"), "apply approver")
+    for _, login in relevant:
         if login not in approvers or login in excluded:
-            raise Refused(f"Apply approver {login or '?'} is not an independent OWNERS approver")
+            raise Refused(f"Apply approver {login} is not an independent OWNERS approver")
     print("Production apply approved by an independent OWNERS approver.")
 
 
