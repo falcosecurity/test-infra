@@ -11,11 +11,10 @@ Subcommands:
   env-check       validate the protected deployment environments
   deploy-check    a deployment still targets current master; environments
   dispatch-check  validate a manual plan request (PR, review, environment)
-  receipt         recheck a completed PR plan and issue its public receipt
+  receipt         recheck a completed request and issue its public receipt
+  admit-check     in the approved admission job: the receipt is still current
   comment         publish the receipt on the pull request
   admission       the always-reported oci-plan-admission merge gate
-  refresh         re-run stale oci-plan-admission results of given PRs
-  reconcile       refresh every open master PR with a relevant admission
   apply-approval  check that the production apply approver is independent
 
 Exit status: 0 pass, 1 refused or held (reason printed), 2 error or
@@ -40,7 +39,15 @@ REPOSITORY = "falcosecurity/test-infra"
 BRANCH = "master"
 WORKFLOW_PATH = ".github/workflows/terraform-oci.yml"
 ADMISSION = "oci-plan-admission"
-ENVIRONMENTS = ("oci-terraform-plan", "oci-terraform-apply")
+ADMISSION_ENVIRONMENT = "oci-plan-admission"
+ENVIRONMENTS = ("oci-terraform-plan", "oci-terraform-apply", ADMISSION_ENVIRONMENT)
+REQUEST_KINDS = ("plan", "approve")
+REQUEST_ENVIRONMENTS = {
+    "plan": ("oci-terraform-plan", ADMISSION_ENVIRONMENT),
+    "approve": (ADMISSION_ENVIRONMENT,),
+    "deploy": ("oci-terraform-plan", "oci-terraform-apply"),
+}
+MAX_REQUESTS = 20
 # The only reviewer allowed to release either environment: test-infra-maintainers.
 ENVIRONMENT_REVIEWERS = [("Team", 4123713)]
 ENVIRONMENT_RULES = {"branch_policy", "required_reviewers", "wait_timer"}
@@ -58,12 +65,6 @@ PR_RE = re.compile(r"^[1-9][0-9]{0,9}$")
 RUN_ID_RE = re.compile(r"^[1-9][0-9]{0,18}$")
 ATTEMPT_RE = re.compile(r"^[1-9][0-9]{0,4}$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
-APPROVAL_RE = re.compile(
-    r"^oci-plan-approved: run=([1-9][0-9]{0,18}) attempt=([1-9][0-9]{0,4}) "
-    r"digest=sha256:([0-9a-f]{64})[ \t\r]*$",
-    re.MULTILINE,
-)
-SCOPE_RE = re.compile(r"^scope=(none|privileged|platform|bootstrap|not-applicable)$")
 
 # Classification of the immutable diff between master and the PR merge tree.
 # Markdown under the OCI stack is documentation; everything else there is
@@ -76,7 +77,6 @@ PRIVILEGED_FILES = {
     WORKFLOW_PATH,
     ".github/workflows/ci.yml",
     ".github/workflows/ci-oci.yml",
-    ".github/workflows/oci-plan-admission-reconcile.yml",
     ".github/workflows/terraform-oci-validate.yml",
     ".github/workflows/workflow-policy.yml",
     "config/prow/oci/plugins.yaml",
@@ -103,8 +103,8 @@ class NotFound(Incomplete):
     """The API returned 404 for a referenced object."""
 
 
-def run_title(pr, head):
-    return f"OCI plan PR #{pr} at {head}"
+def run_title(kind, pr, head):
+    return f"OCI {kind} PR #{pr} at {head}"
 
 
 def receipt_artifact(attempt):
@@ -436,7 +436,7 @@ class Checks:
             items = policies.get("branch_policies")
             if not isinstance(items, list) or policies.get("total_count") != len(items):
                 raise Incomplete(f"Cannot read the {name} deployment branch policies")
-            if [(p.get("name"), p.get("type", "branch")) for p in items] != [(BRANCH, "branch")]:
+            if [(p.get("name"), p.get("type")) for p in items] != [(BRANCH, "branch")]:
                 problems.append("deployments must be limited to the master branch alone")
         if problems:
             raise Refused(f"Environment {name}: " + "; ".join(problems))
@@ -491,18 +491,19 @@ class Checks:
             raise Refused("The PR or master changed after the plan was requested; dispatch a new plan")
         return pr, master, pr_merge, merge_tree
 
-    def verify_request(self, number, head, trusted, actor, base=None, merge=None, tree=None):
-        """The full plan-request check: tuple, dispatcher, independent review, environment."""
+    def verify_request(self, number, head, trusted, actor, operation, base=None, merge=None, tree=None):
+        """The full request check: tuple, dispatcher, independent review, environments."""
         master = self.master()
         if master != trusted:
-            raise Refused("Master changed after the plan was dispatched; dispatch a new plan")
+            raise Refused("Master changed after the request was dispatched; dispatch a new one")
         pr, base, merge, tree = self.check_pull(number, head, master, base, merge, tree)
         approvers = self.approvers(master)
         if actor not in approvers:
-            raise Refused("Only an OWNERS approver may dispatch a credentialed plan")
+            raise Refused("Only an OWNERS approver may dispatch a plan or approval request")
         if not self.independent_approvals(pr, self.reviews(number), approvers, head):
             raise Refused("A current-head approval by an OWNERS approver other than the PR author is required")
-        self.environment("oci-terraform-plan")
+        for name in REQUEST_ENVIRONMENTS[operation]:
+            self.environment(name)
         return base, merge, tree
 
 
@@ -537,7 +538,7 @@ def read_artifact(gh, repo, run_id, name, member):
         raise Refused(f"Expected exactly one {name} artifact in run {run_id}")
     artifact = artifacts[0]
     if artifact.get("expired") is not False:
-        raise Refused(f"Artifact {name} has expired; dispatch a new plan")
+        raise Refused(f"Artifact {name} of run {run_id} has expired; dispatch a new request")
     blob = gh.download(f"/repos/{repo}/actions/artifacts/{int(artifact['id'])}/zip")
     try:
         with zipfile.ZipFile(io.BytesIO(blob)) as archive:
@@ -549,58 +550,71 @@ def read_artifact(gh, repo, run_id, name, member):
         raise Incomplete(f"Artifact {name} is not a valid archive") from None
 
 
+def make_receipt(repo, pr_number, kind, head, base, merge, tree, workflow_sha, run_id, attempt, digest):
+    return {
+        "schema": RECEIPT_SCHEMA, "repository": repo, "pull_request": int(pr_number), "kind": kind,
+        "head_sha": head, "base_sha": base, "merge_sha": merge, "merge_tree": tree,
+        "workflow_sha": workflow_sha, "run_id": int(run_id), "run_attempt": int(attempt),
+        "artifact": plan_artifact(run_id, attempt) if kind == "plan" else None,
+        "digest": f"sha256:{digest}" if digest else None,
+    }
+
+
 # The admission decision ---------------------------------------------------
 
 class Decision:
-    def __init__(self, admitted, scope, reason, evidence_time=None):
-        self.admitted, self.scope, self.reason, self.evidence_time = admitted, scope, reason, evidence_time
+    def __init__(self, admitted, scope, reason):
+        self.admitted, self.scope, self.reason = admitted, scope, reason
 
 
-def plan_runs(gh, repo, pr_number, newer_than):
-    """Dispatch plan runs for this PR newer than the given run ID (newest first)."""
-    prefix = f"OCI plan PR #{pr_number} at "
+def request_runs(gh, repo, pr_number, head):
+    """Completed-or-not dispatch requests for this PR head, newest first (bounded)."""
+    titles = {run_title(kind, pr_number, head) for kind in REQUEST_KINDS}
     runs = gh.paginate(f"/repos/{repo}/actions/workflows/terraform-oci.yml/runs",
-                       {"event": "workflow_dispatch", "branch": BRANCH}, key="workflow_runs",
-                       limit=20, stop=lambda r: int(r.get("id", 0)) <= newer_than)
-    return [r for r in runs if int(r.get("id", 0)) > newer_than
-            and str(r.get("display_title", "")).startswith(prefix)]
+                       {"event": "workflow_dispatch", "branch": BRANCH}, key="workflow_runs", limit=10)
+    return [r for r in runs if r.get("display_title") in titles][:MAX_REQUESTS]
 
 
-def check_plan_run(gh, checks, pr, head, master, merge_tree, run_id, attempt, digest):
-    """Validate one oci-plan-approved line against the run, receipt and artifact."""
+def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_plan):
+    """Return the admitting approver if this request run is current, approved evidence."""
     repo = checks.repo
-    run = gh.get(f"/repos/{repo}/actions/runs/{run_id}")
+    run_id = need(str(run.get("id")), RUN_ID_RE, "run ID")
+    kind = "plan" if run.get("display_title") == run_title("plan", pr["number"], head) else "approve"
+    if need_plan and kind != "plan":
+        raise Refused(f"Run {run_id} approves without a plan; platform changes need an approved plan")
     if not (run.get("path") == WORKFLOW_PATH and run.get("event") == "workflow_dispatch"
             and run.get("head_branch") == BRANCH and run.get("status") == "completed"
-            and run.get("conclusion") == "success"
-            and (run.get("repository") or {}).get("full_name") == repo
-            and str(run.get("id")) == run_id and str(run.get("run_attempt")) == attempt
-            and run.get("display_title") == run_title(pr["number"], head)):
-        raise Refused(f"Run {run_id} attempt {attempt} is not a successful current plan of this PR head")
+            and run.get("conclusion") == "success" and str(run.get("run_attempt")) == "1"
+            and (run.get("repository") or {}).get("full_name") == repo):
+        raise Refused(f"Run {run_id} is not a successful first-attempt master request")
     workflow_sha = need(run.get("head_sha"), SHA_RE, "run revision")
-    compare = gh.get(f"/repos/{repo}/compare/{workflow_sha}...{master}")
-    if compare.get("status") not in ("ahead", "identical"):
+    if gh.get(f"/repos/{repo}/compare/{workflow_sha}...{master}").get("status") not in ("ahead", "identical"):
         raise Refused(f"Run {run_id} did not use a master revision")
     try:
-        receipt = json.loads(read_artifact(gh, repo, run_id, receipt_artifact(attempt), "receipt.json"))
+        receipt = json.loads(read_artifact(gh, repo, run_id, receipt_artifact(1), "receipt.json"))
     except ValueError:
-        raise Refused("The receipt is unreadable") from None
-    expected = {
-        "schema": RECEIPT_SCHEMA, "repository": repo, "pull_request": pr["number"],
-        "head_sha": head, "base_sha": master, "merge_sha": pr["merge_commit_sha"],
-        "merge_tree": merge_tree, "workflow_sha": workflow_sha, "run_id": int(run_id),
-        "run_attempt": int(attempt), "artifact": plan_artifact(run_id, attempt),
-        "digest": f"sha256:{digest}",
-    }
+        raise Refused(f"The receipt of run {run_id} is unreadable") from None
+    digest = None
+    if kind == "plan":
+        encrypted = read_artifact(gh, repo, run_id, plan_artifact(run_id, 1), PLAN_MEMBER)
+        digest = hashlib.sha256(encrypted).hexdigest()
+    expected = make_receipt(repo, pr["number"], kind, head, master, pr["merge_commit_sha"], merge_tree,
+                            workflow_sha, run_id, 1, digest)
     if receipt != expected:
         differing = sorted(k for k in set(expected) | set(receipt) if receipt.get(k) != expected.get(k))
-        raise Refused(f"Receipt of run {run_id} does not match the current tuple ({', '.join(differing)}); dispatch a new plan")
-    encrypted = read_artifact(gh, repo, run_id, plan_artifact(run_id, attempt), PLAN_MEMBER)
-    if hashlib.sha256(encrypted).hexdigest() != digest:
-        raise Refused(f"The plan artifact of run {run_id} does not match the approved digest")
-    newer = plan_runs(gh, repo, pr["number"], int(run_id))
-    if newer:
-        raise Refused(f"Run {run_id} is superseded by run {newer[0].get('id')}")
+        raise Refused(f"Run {run_id} does not match the current tuple ({', '.join(differing)})")
+    approvals = gh.get(f"/repos/{repo}/actions/runs/{run_id}/approvals")
+    if not isinstance(approvals, list):
+        raise Incomplete(f"Cannot read the approvals of run {run_id}")
+    relevant = [a for a in approvals if any(e.get("name") == ADMISSION_ENVIRONMENT for e in a.get("environments") or [])]
+    excluded = {(pr.get("user") or {}).get("login", "").lower(),
+                ((run.get("triggering_actor") or {}).get("login") or "").lower()}
+    if not relevant or any(a.get("state") != "approved" for a in relevant):
+        raise Refused(f"Run {run_id} has no {ADMISSION_ENVIRONMENT} approval, or a rejection")
+    logins = {((a.get("user") or {}).get("login") or "").lower() for a in relevant}
+    if not logins or not logins <= approvers or logins & excluded:
+        raise Refused(f"Run {run_id} was not approved by an independent OWNERS approver")
+    return run_id, kind, digest, sorted(logins)
 
 
 def classify_merge(checks, master_tree, merge_tree):
@@ -615,7 +629,14 @@ def classify_merge(checks, master_tree, merge_tree):
 
 
 def evaluate(gh, checks, pr_number, head):
-    """Decide admission for a PR head from current, immutable evidence."""
+    """Decide admission for a PR head from current tuple and immutable approval evidence.
+
+    An admitting approval is a deployment approval of the oci-plan-admission
+    environment in a successful request run whose receipt matches the current
+    head, base and merge tree. Run approvals cannot be withdrawn; the head and
+    base re-trigger this check. A maintainer stops a merge natively instead,
+    with a changes-requested review or a Prow hold, both evaluated at merge.
+    """
     pr = checks.pull(pr_number)
     if pr.get("base", {}).get("ref") != BRANCH:
         return Decision(True, "not-applicable", "the PR does not target master")
@@ -636,52 +657,30 @@ def evaluate(gh, checks, pr_number, head):
         return Decision(False, "bootstrap", "Bootstrap/IAM changes are held until a separately authorized bootstrap plan path exists")
     scope = "platform" if "platform" in classes else "privileged"
     approvers = checks.approvers(master)
-    approvals = checks.independent_approvals(pr, checks.reviews(pr_number), approvers, head)
-    if not approvals:
-        return Decision(False, scope, "Waiting for a current-head approval by an OWNERS approver other than the author")
-    if scope == "privileged":
-        decision = Decision(True, scope, "privileged change independently approved at the current head",
-                            max(r.get("submitted_at") or "" for r in approvals))
-        used, plan = [r["id"] for r in approvals], None
-    else:
-        reasons, decision = [], None
-        for review in reversed(approvals):
-            for match in APPROVAL_RE.finditer(review.get("body") or ""):
-                run_id, attempt, digest = match.groups()
-                try:
-                    check_plan_run(gh, checks, pr, head, master, merge_tree, run_id, attempt, digest)
-                except NotFound as err:
-                    reasons.append(f"Run {run_id} attempt {attempt}: {err}")
-                    continue
-                except Refused as err:
-                    reasons.append(str(err))
-                    continue
-                reviewer = review["user"]["login"]
-                decision = Decision(True, scope, f"plan run {run_id} attempt {attempt}, digest sha256:{digest}, "
-                                    f"approved by {reviewer}", review.get("submitted_at") or "")
-                used, plan = [review["id"]], (run_id, attempt)
-                break
-            if decision:
-                break
-        if not decision:
-            detail = f" ({'; '.join(reasons)})" if reasons else ""
-            return Decision(False, scope, "Waiting for an independent approval of a current OCI plan: dispatch "
-                            "operation=plan for this head, then approve with its oci-plan-approved line" + detail)
+    reasons, found = [], None
+    for run in request_runs(gh, checks.repo, pr_number, head):
+        try:
+            found = admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, scope == "platform")
+            break
+        except NotFound as err:
+            reasons.append(str(err))
+        except Refused as err:
+            reasons.append(str(err))
+    if not found:
+        what = "an approved plan" if scope == "platform" else "an approved plan or approval request"
+        detail = f" ({'; '.join(reasons)})" if reasons else ""
+        return Decision(False, scope, f"Waiting for {what} of this head: an OWNERS approver dispatches "
+                        f"operation={'plan' if scope == 'platform' else 'approve'}, and another approves its "
+                        f"{ADMISSION_ENVIRONMENT} deployment" + detail)
+    run_id, kind, digest, logins = found
     # Read the moving parts again immediately before reporting success.
     again = checks.pull(pr_number, wait_mergeable=False)
     if (checks.master() != master or again.get("state") != "open"
             or again.get("head", {}).get("sha") != head or again.get("merge_commit_sha") != merge
             or again.get("base", {}).get("ref") != BRANCH):
         raise Refused("The PR or master changed during evaluation; it is re-evaluated")
-    current = {r["id"] for r in checks.independent_approvals(again, checks.reviews(pr_number), approvers, head)}
-    if not set(used) <= current:
-        raise Refused("The approving review changed during evaluation")
-    if plan:
-        run = gh.get(f"/repos/{checks.repo}/actions/runs/{plan[0]}")
-        if str(run.get("run_attempt")) != plan[1] or run.get("conclusion") != "success" \
-                or plan_runs(gh, checks.repo, pr_number, int(plan[0])):
-            raise Refused("The approved plan run changed during evaluation")
-    return decision
+    what = f"plan digest sha256:{digest}" if digest else "approval request"
+    return Decision(True, scope, f"run {run_id} ({what}) approved by {', '.join(logins)}")
 
 
 # Subcommands ------------------------------------------------------------
@@ -702,13 +701,15 @@ def cmd_deploy_check(args, gh):
     if master != trusted:
         raise Refused(f"Master is now {master}; this deployment of {trusted} is superseded. "
                       "Dispatch operation=deploy if no newer OCI run is pending")
-    for name in ENVIRONMENTS:
+    for name in REQUEST_ENVIRONMENTS["deploy"]:
         checks.environment(name)
     print(f"Deployment of current master {trusted} verified.")
 
 
 def cmd_dispatch_check(args, gh):
     checks = Checks(gh, args.repo)
+    if args.operation not in REQUEST_KINDS:
+        raise Refused("Unknown request operation")
     pr_number = need(args.pr, PR_RE, "PR number")
     head = need(args.head, SHA_RE, "reviewed head SHA")
     trusted = need(args.trusted_sha, SHA_RE, "trusted master SHA")
@@ -717,45 +718,69 @@ def cmd_dispatch_check(args, gh):
     if recheck:
         for value, name in ((args.base, "base"), (args.merge, "merge"), (args.tree, "tree")):
             need(value, SHA_RE, name)
-    base, merge, tree = checks.verify_request(pr_number, head, trusted, actor, args.base, args.merge, args.tree)
+    base, merge, tree = checks.verify_request(pr_number, head, trusted, actor, args.operation,
+                                              args.base, args.merge, args.tree)
     if not recheck:
         write_outputs({"pr": pr_number, "head_sha": head, "base_sha": base,
                        "merge_sha": merge, "merge_tree": tree})
-        summary(f"### OCI Terraform plan request\n\nPR #{pr_number}, head `{head}`, "
+        summary(f"### OCI {args.operation} request\n\nPR #{pr_number}, head `{head}`, "
                 f"base `{base}`, merge `{merge}` (tree `{tree}`).")
     print(f"PR #{pr_number} verified at head {head}, base {base}, merge {merge}.")
 
 
+def receipt_args(args):
+    if args.kind not in REQUEST_KINDS:
+        raise Refused("Unknown receipt kind")
+    values = (need(args.pr, PR_RE, "PR number"), need(args.head, SHA_RE, "head SHA"),
+              need(args.base, SHA_RE, "base"), need(args.merge, SHA_RE, "merge"), need(args.tree, SHA_RE, "tree"),
+              need(args.run_id, RUN_ID_RE, "run ID"), need(args.attempt, ATTEMPT_RE, "run attempt"),
+              need(args.workflow_sha, SHA_RE, "workflow SHA"), need(args.actor, LOGIN_RE, "dispatching actor").lower())
+    if values[6] != "1":
+        raise Refused("Requests have a single attempt; dispatch a new one")
+    return values
+
+
 def cmd_receipt(args, gh):
     checks = Checks(gh, args.repo)
-    pr_number = need(args.pr, PR_RE, "PR number")
-    head = need(args.head, SHA_RE, "head SHA")
-    run_id = need(args.run_id, RUN_ID_RE, "run ID")
-    attempt = need(args.attempt, ATTEMPT_RE, "run attempt")
-    workflow_sha = need(args.workflow_sha, SHA_RE, "workflow SHA")
-    actor = need(args.actor, LOGIN_RE, "dispatching actor").lower()
-    for value, name in ((args.base, "base"), (args.merge, "merge"), (args.tree, "tree")):
-        need(value, SHA_RE, name)
-    checks.verify_request(pr_number, head, workflow_sha, actor, args.base, args.merge, args.tree)
-    name = plan_artifact(run_id, attempt)
-    encrypted = read_artifact(gh, args.repo, run_id, name, PLAN_MEMBER)
-    digest = hashlib.sha256(encrypted).hexdigest()
-    receipt = {
-        "schema": RECEIPT_SCHEMA, "repository": args.repo, "pull_request": int(pr_number),
-        "head_sha": head, "base_sha": args.base, "merge_sha": args.merge,
-        "merge_tree": args.tree, "workflow_sha": workflow_sha, "run_id": int(run_id),
-        "run_attempt": int(attempt), "artifact": name, "digest": f"sha256:{digest}",
-    }
+    pr_number, head, base, merge, tree, run_id, attempt, workflow_sha, actor = receipt_args(args)
+    checks.verify_request(pr_number, head, workflow_sha, actor, args.kind, base, merge, tree)
+    digest = None
+    if args.kind == "plan":
+        digest = hashlib.sha256(read_artifact(gh, args.repo, run_id, plan_artifact(run_id, attempt),
+                                              PLAN_MEMBER)).hexdigest()
+    receipt = make_receipt(args.repo, pr_number, args.kind, head, base, merge, tree, workflow_sha,
+                           run_id, attempt, digest)
     with open(args.out, "w", encoding="utf-8") as handle:
         json.dump(receipt, handle, sort_keys=True)
         handle.write("\n")
-    line = f"oci-plan-approved: run={run_id} attempt={attempt} digest=sha256:{digest}"
-    write_outputs({"digest": f"sha256:{digest}", "approval": line})
-    summary(f"### OCI Terraform plan receipt\n\nPR #{pr_number}, head `{head}`, base "
-            f"`{args.base}`, merge `{args.merge}`.\n\nEncrypted plan `{name}`, "
-            f"digest `sha256:{digest}`.\n\nAfter inspecting this exact plan, approve the "
-            f"PR head with this line in the review body:\n\n```\n{line}\n```")
-    print(f"Receipt issued for run {run_id} attempt {attempt}, digest sha256:{digest}.")
+    write_outputs({"digest": receipt["digest"] or ""})
+    plan = f"Encrypted plan `{receipt['artifact']}`, digest `{receipt['digest']}`.\n\n" if digest else ""
+    summary(f"### OCI {args.kind} receipt\n\nPR #{pr_number}, head `{head}`, base `{base}`, merge "
+            f"`{merge}`.\n\n{plan}An OWNERS approver other than the author and the dispatcher "
+            f"{'inspects this exact plan, then ' if digest else ''}approves the `{ADMISSION_ENVIRONMENT}` "
+            f"deployment of this run.")
+    print(f"Receipt issued for run {run_id}" + (f", digest {receipt['digest']}." if digest else "."))
+
+
+def cmd_admit_check(args, gh):
+    """Run in the approved admission job: the receipt still matches the current tuple."""
+    checks = Checks(gh, args.repo)
+    pr_number, head, base, merge, tree, run_id, attempt, workflow_sha, actor = receipt_args(args)
+    checks.verify_request(pr_number, head, workflow_sha, actor, args.kind, base, merge, tree)
+    try:
+        receipt = json.loads(read_artifact(gh, args.repo, run_id, receipt_artifact(attempt), "receipt.json"))
+    except ValueError:
+        raise Refused("The receipt is unreadable") from None
+    digest = receipt.get("digest")
+    if args.kind == "plan":
+        encrypted = read_artifact(gh, args.repo, run_id, plan_artifact(run_id, attempt), PLAN_MEMBER)
+        digest = "sha256:" + hashlib.sha256(encrypted).hexdigest()
+    expected = make_receipt(args.repo, pr_number, args.kind, head, base, merge, tree, workflow_sha, run_id,
+                            attempt, digest[len("sha256:"):] if digest else None)
+    if receipt != expected:
+        raise Refused("The approved request no longer matches the PR; dispatch a new one")
+    print(f"Admission approved for run {run_id}; re-run the {ADMISSION} check of PR #{pr_number}.")
+    summary(f"Admission approved for PR #{pr_number} at `{head}`. Re-run the `{ADMISSION}` check.")
 
 
 def cmd_comment(args, gh):
@@ -764,16 +789,17 @@ def cmd_comment(args, gh):
     with open(args.receipt, encoding="utf-8") as handle:
         receipt = json.load(handle)
     run_id = need(str(receipt.get("run_id")), RUN_ID_RE, "run ID")
-    attempt = need(str(receipt.get("run_attempt")), ATTEMPT_RE, "run attempt")
+    kind = receipt.get("kind")
     run_url = f"{args.server_url}/{args.repo}/actions/runs/{run_id}"
-    line = f"oci-plan-approved: run={run_id} attempt={attempt} digest={receipt['digest']}"
-    body = (f"{COMMENT_MARKER}\n### OCI Terraform plan receipt\n\n"
-            f"Head `{receipt['head_sha']}`, base `{receipt['base_sha']}`, merge "
-            f"`{receipt['merge_sha']}`.\n[Workflow run]({run_url}), attempt "
-            f"{attempt}, encrypted plan digest `{receipt['digest']}`.\n\n"
-            "The plan is available only to its configured recipients. After inspecting "
-            "it, an OWNERS approver other than the author approves this head with:\n\n"
-            f"```\n{line}\n```\n\nThe `{ADMISSION}` check is then re-evaluated automatically.")
+    plan = (f" Encrypted plan digest `{receipt['digest']}`; the plan is available only to its "
+            "configured recipients." if receipt.get("digest") else "")
+    body = (f"{COMMENT_MARKER}\n### OCI {kind} receipt\n\n"
+            f"Head `{receipt['head_sha']}`, base `{receipt['base_sha']}`, merge `{receipt['merge_sha']}`. "
+            f"[Workflow run]({run_url}).{plan}\n\n"
+            f"An OWNERS approver other than the author and the dispatcher "
+            f"{'inspects the plan, then ' if receipt.get('digest') else ''}approves the "
+            f"`{ADMISSION_ENVIRONMENT}` deployment of that run and re-runs the `{ADMISSION}` check. "
+            "To stop a merge later, request changes or `/hold`.")
     comments = gh.paginate(f"/repos/{args.repo}/issues/{pr_number}/comments")
     own = [c for c in comments
            if (c.get("user") or {}).get("login") == ACTIONS_BOT[0]
@@ -788,7 +814,6 @@ def cmd_comment(args, gh):
 
 def cmd_admission(args, gh):
     if args.repo != REPOSITORY:
-        print(f"::notice title={ADMISSION}::scope=not-applicable")
         print(f"{ADMISSION}: not applicable to {args.repo}.")
         summary(f"{ADMISSION}: not applicable to this repository.")
         return
@@ -796,81 +821,10 @@ def cmd_admission(args, gh):
         raise Refused(f"{ADMISSION} cannot evaluate {args.event} events")
     checks = Checks(gh, args.repo)
     decision = evaluate(gh, checks, need(args.pr, PR_RE, "PR number"), need(args.head, SHA_RE, "head SHA"))
-    print(f"::notice title={ADMISSION}::scope={decision.scope}")
     if not decision.admitted:
         raise Refused(decision.reason)
     print(f"{ADMISSION}: admitted ({decision.reason}).")
     summary(f"{ADMISSION}: success, {decision.reason}.")
-
-
-def admission_runs(gh, repo, head):
-    data = gh.get(f"/repos/{repo}/commits/{head}/check-runs",
-                  {"check_name": ADMISSION, "filter": "latest", "per_page": 100})
-    runs = data.get("check_runs")
-    if not isinstance(runs, list) or data.get("total_count") != len(runs):
-        raise Incomplete(f"Cannot list the {ADMISSION} results")
-    return [r for r in runs if r.get("name") == ADMISSION
-            and (r.get("app") or {}).get("slug") == "github-actions"]
-
-
-def recorded_scope(gh, repo, run):
-    for note in gh.paginate(f"/repos/{repo}/check-runs/{int(run['id'])}/annotations", limit=2):
-        match = SCOPE_RE.match(str(note.get("message", "")))
-        if note.get("title") == ADMISSION and match:
-            return match.group(1)
-    return None
-
-
-def refresh_pr(gh, checks, pr, prefilter=False):
-    """Re-run every completed admission result that disagrees with the current evidence."""
-    repo, number = checks.repo, str(pr["number"])
-    head = pr.get("head", {}).get("sha")
-    if pr.get("state") != "open" or not (isinstance(head, str) and SHA_RE.match(head)):
-        return []
-    runs = [r for r in admission_runs(gh, repo, head)
-            if r.get("status") == "completed" and r.get("conclusion") in ("success", "failure")]
-    if prefilter:
-        runs = [r for r in runs if recorded_scope(gh, repo, r) not in ("none", "not-applicable", "bootstrap")]
-    if not runs:
-        return []
-    try:
-        decision = evaluate(gh, checks, number, head)
-    except Refused as err:
-        decision = Decision(False, None, str(err))
-    rerun = []
-    for run in runs:
-        green = run["conclusion"] == "success"
-        stale_green = green and not decision.admitted
-        new_evidence = (not green and decision.admitted and decision.evidence_time
-                        and str(run.get("completed_at") or "") < decision.evidence_time)
-        if stale_green or new_evidence:
-            gh.send("POST", f"/repos/{repo}/actions/jobs/{int(run['id'])}/rerun", {})
-            rerun.append(int(run["id"]))
-    if rerun:
-        print(f"PR #{number}: re-ran {ADMISSION} {rerun} ({decision.reason}).")
-    return rerun
-
-
-def cmd_refresh(args, gh):
-    checks = Checks(gh, args.repo)
-    for number in args.pr:
-        need(number, PR_RE, "PR number")
-    for number in args.pr:
-        refresh_pr(gh, checks, checks.pull(number, wait_mergeable=False))
-
-
-def cmd_reconcile(args, gh):
-    checks = Checks(gh, args.repo)
-    failures = 0
-    for pr in gh.paginate(f"/repos/{args.repo}/pulls", {"state": "open", "base": BRANCH}, limit=10):
-        try:
-            refresh_pr(gh, checks, pr, prefilter=True)
-        except Incomplete as err:
-            failures += 1
-            print(f"PR #{pr.get('number')}: {err}", file=sys.stderr)
-    if failures:
-        raise Incomplete(f"{failures} PRs could not be reconciled")
-    print("Admission results reconciled.")
 
 
 def cmd_apply_approval(args, gh):
@@ -923,17 +877,18 @@ def main(argv=None):
     p.set_defaults(func=cmd_deploy_check)
 
     p = sub.add_parser("dispatch-check", parents=[common])
-    for name in ("--pr", "--head", "--trusted-sha", "--actor"):
+    for name in ("--pr", "--head", "--trusted-sha", "--actor", "--operation"):
         p.add_argument(name, required=True)
     for name in ("--base", "--merge", "--tree"):
         p.add_argument(name)
     p.set_defaults(func=cmd_dispatch_check)
 
-    p = sub.add_parser("receipt", parents=[common])
-    for name in ("--pr", "--head", "--base", "--merge", "--tree", "--run-id",
-                 "--attempt", "--workflow-sha", "--actor", "--out"):
-        p.add_argument(name, required=True)
-    p.set_defaults(func=cmd_receipt)
+    for command, func in (("receipt", cmd_receipt), ("admit-check", cmd_admit_check)):
+        p = sub.add_parser(command, parents=[common])
+        for name in ("--kind", "--pr", "--head", "--base", "--merge", "--tree", "--run-id",
+                     "--attempt", "--workflow-sha", "--actor") + (("--out",) if command == "receipt" else ()):
+            p.add_argument(name, required=True)
+        p.set_defaults(func=func)
 
     p = sub.add_parser("comment", parents=[common])
     p.add_argument("--pr", required=True)
@@ -946,13 +901,6 @@ def main(argv=None):
     p.add_argument("--head", required=True)
     p.add_argument("--event", default="pull_request")
     p.set_defaults(func=cmd_admission)
-
-    p = sub.add_parser("refresh", parents=[common])
-    p.add_argument("--pr", action="append", required=True)
-    p.set_defaults(func=cmd_refresh)
-
-    p = sub.add_parser("reconcile", parents=[common])
-    p.set_defaults(func=cmd_reconcile)
 
     p = sub.add_parser("apply-approval", parents=[common])
     p.add_argument("--run-id", required=True)

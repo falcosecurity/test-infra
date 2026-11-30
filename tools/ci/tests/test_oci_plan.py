@@ -34,7 +34,6 @@ ATTEMPT = 1
 OWNERS = "approvers:\n  - maintainer1\n  - maintainer2\n  - author1\nemeritus_approvers:\n  - old\n"
 ENCRYPTED = b"age-encryption.org/v1 fake ciphertext"
 DIGEST = hashlib.sha256(ENCRYPTED).hexdigest()
-APPROVAL = f"oci-plan-approved: run={RUN} attempt={ATTEMPT} digest=sha256:{DIGEST}"
 PROW = """branch-protection:
   orgs:
     falcosecurity:
@@ -139,7 +138,7 @@ class FakeGitHub(http.server.BaseHTTPRequestHandler):
     do_PATCH = do_POST
 
 
-def approve(login="maintainer1", body=APPROVAL, commit=HEAD, state="APPROVED", review_id=1,
+def approve(login="maintainer1", body="LGTM", commit=HEAD, state="APPROVED", review_id=1,
             submitted="2026-11-30T12:00:00Z"):
     return {"id": review_id, "user": {"login": login, "type": "User"}, "state": state,
             "commit_id": commit, "body": body, "submitted_at": submitted}
@@ -157,6 +156,10 @@ def environment():
     }
 
 
+def admission_approval(login="maintainer1", state="approved"):
+    return {"state": state, "user": {"login": login}, "environments": [{"name": "oci-plan-admission"}]}
+
+
 def base_routes(server):
     api = f"http://127.0.0.1:{server.server_port}"
     routes = {}
@@ -164,7 +167,7 @@ def base_routes(server):
     merge_files = dict(MASTER_FILES, **{"config/clusters/oci/cluster.tf": "resource { changed }"})
     merge_tree = build_tree(routes, merge_files)
     receipt = {
-        "schema": "oci-plan-receipt/v1", "repository": REPO, "pull_request": 7,
+        "schema": "oci-plan-receipt/v1", "repository": REPO, "pull_request": 7, "kind": "plan",
         "head_sha": HEAD, "base_sha": MASTER, "merge_sha": MERGE, "merge_tree": merge_tree,
         "workflow_sha": MASTER, "run_id": RUN, "run_attempt": ATTEMPT,
         "artifact": f"oci-plan-{RUN}-{ATTEMPT}", "digest": f"sha256:{DIGEST}",
@@ -183,15 +186,11 @@ def base_routes(server):
         f"{R}/git/commits/{MASTER}": {"parents": [{"sha": OLD}], "tree": {"sha": master_tree}},
         f"{R}/contents/OWNERS?ref={MASTER}": owners,
         f"{R}/pulls/7/reviews": [approve()],
-        f"{R}/environments/oci-terraform-plan": environment(),
-        f"{R}/environments/oci-terraform-apply": environment(),
-        f"{R}/environments/oci-terraform-plan/deployment-branch-policies": branches,
-        f"{R}/environments/oci-terraform-apply/deployment-branch-policies": copy.deepcopy(branches),
         f"{R}/actions/runs/{RUN}": {
             "id": RUN, "path": oci_plan.WORKFLOW_PATH, "event": "workflow_dispatch",
             "head_branch": "master", "head_sha": MASTER, "status": "completed",
             "conclusion": "success", "run_attempt": ATTEMPT, "repository": {"full_name": REPO},
-            "display_title": f"OCI plan PR #7 at {HEAD}"},
+            "display_title": f"OCI plan PR #7 at {HEAD}", "triggering_actor": {"login": "maintainer2"}},
         f"{R}/compare/{MASTER}...{MASTER}": {"status": "identical"},
         f"{R}/actions/runs/{RUN}/artifacts?name=oci-plan-receipt-{ATTEMPT}": {
             "artifacts": [{"id": 11, "name": f"oci-plan-receipt-{ATTEMPT}", "expired": False}]},
@@ -202,21 +201,18 @@ def base_routes(server):
         "/blob/11": zipped("receipt.json", json.dumps(receipt)),
         "/blob/12": zipped("plan.age", ENCRYPTED),
         f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch": {
-            "workflow_runs": [{"id": RUN, "display_title": f"OCI plan PR #7 at {HEAD}"},
-                              {"id": RUN - 900, "display_title": "OCI plan PR #7 at " + OLD}]},
+            "workflow_runs": []},
+        f"{R}/actions/runs/{RUN}/approvals": [admission_approval()],
         f"{R}/issues/7/comments": [],
         f"{R}/commits/{MASTER}": {"author": {"login": "author1"}, "committer": {"login": "web-flow"}},
         f"{R}/commits/{MASTER}/pulls": [{"user": {"login": "author1"}}],
-        f"{R}/actions/runs/{RUN}/approvals": [
-            {"state": "approved", "user": {"login": "maintainer2"},
-             "environments": [{"name": "oci-terraform-apply"}]}],
-        f"{R}/commits/{HEAD}/check-runs?check_name=oci-plan-admission&filter=latest": {
-            "total_count": 1, "check_runs": [
-                {"id": 501, "name": "oci-plan-admission", "status": "completed", "conclusion": "success",
-                 "completed_at": "2026-11-30T12:05:00Z", "app": {"slug": "github-actions"}}]},
-        f"{R}/check-runs/501/annotations": [{"title": "oci-plan-admission", "message": "scope=platform"}],
-        f"{R}/pulls?base=master&state=open": [],
     })
+    for name in ("oci-terraform-plan", "oci-terraform-apply", "oci-plan-admission"):
+        routes[f"{R}/environments/{name}"] = environment()
+        routes[f"{R}/environments/{name}/deployment-branch-policies"] = copy.deepcopy(branches)
+    runs = routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
+    runs["workflow_runs"] = [routes[f"{R}/actions/runs/{RUN}"],
+                             {"id": RUN - 900, "display_title": "OCI plan PR #7 at " + OLD}]
     return routes
 
 
@@ -271,8 +267,6 @@ class FakeServerTest(unittest.TestCase):
     def set_reviews(self, *reviews):
         FakeGitHub.routes[f"{R}/pulls/7/reviews"] = list(reviews)
 
-    def reruns(self):
-        return [r[1] for r in FakeGitHub.requests if r[0] == "POST" and r[1].endswith("/rerun")]
 
 
 class ClassificationTest(FakeServerTest):
@@ -292,7 +286,6 @@ class ClassificationTest(FakeServerTest):
             "config/clusters/oci/README.md": None,
             ".github/workflows/terraform-oci.yml": "privileged",
             ".github/workflows/terraform-oci-validate.yml": "privileged",
-            ".github/workflows/oci-plan-admission-reconcile.yml": "privileged",
             ".github/workflows/ci.yml": "privileged",
             ".github/workflows/ci-oci.yml": "privileged",
             ".github/workflows/workflow-policy.yml": "privileged",
@@ -373,16 +366,25 @@ class AdmissionTest(FakeServerTest):
     def admission(self, pr="7", head=HEAD, repo=REPO):
         return self.run_cli("admission", "--repo", repo, "--pr", pr, "--head", head)
 
+    def run_route(self):
+        return FakeGitHub.routes[f"{R}/actions/runs/{RUN}"]
+
+    def set_receipt(self, **changes):
+        receipt = json.loads(zipfile.ZipFile(io.BytesIO(FakeGitHub.routes["/blob/11"])).read("receipt.json"))
+        FakeGitHub.routes["/blob/11"] = zipped("receipt.json", json.dumps(dict(receipt, **changes)))
+
+    def make_approve_run(self):
+        """Turn RUN into an approve request (no plan artifact)."""
+        self.run_route()["display_title"] = f"OCI approve PR #7 at {HEAD}"
+        self.set_receipt(kind="approve", artifact=None, digest=None)
+
     def test_other_repository_is_not_applicable(self):
         self.assertEqual(self.admission(repo="falcosecurity/falco"), 0)
-        self.assertIn("scope=not-applicable", self.last_output)
         self.assertEqual(FakeGitHub.requests, [])
 
     def test_unrelated_change_passes(self):
         self.set_merge({"README.md": "new"})
-        self.set_reviews()
         self.assertEqual(self.admission(), 0, self.last_output)
-        self.assertIn("scope=none", self.last_output)
 
     def test_non_master_base_passes_explicitly(self):
         FakeGitHub.routes[f"{R}/pulls/7"]["base"]["ref"] = "release/x"
@@ -400,65 +402,82 @@ class AdmissionTest(FakeServerTest):
         self.assertEqual(self.admission(), 1)
         self.assertIn("Bootstrap", self.last_output)
 
-    def test_privileged_change_needs_independent_current_approval(self):
-        self.set_merge({"tools/ci/oci-session.sh": "x"})
-        plain = approve(body="")
-        cases = [
-            ((), 1, "no approval"),
-            ((dict(plain, user={"login": "author1", "type": "User"}),), 1, "author approval"),
-            ((dict(plain, commit_id=OLD),), 1, "prior head"),
-            ((dict(plain, user={"login": "outsider", "type": "User"}),), 1, "not an OWNERS approver"),
-            ((dict(plain, user={"login": "maintainer1", "type": "Bot"}),), 1, "bot"),
-            ((dict(plain, state="DISMISSED"),), 1, "dismissed"),
-            ((plain, dict(plain, id=2, state="CHANGES_REQUESTED")), 1, "later changes requested"),
-            ((plain, dict(plain, id=2, state="COMMENTED")), 0, "comment keeps the approval"),
-        ]
-        for reviews, expected, name in cases:
-            with self.subTest(name):
-                self.set_reviews(*reviews)
-                self.assertEqual(self.admission(), expected, self.last_output)
-
-    def test_platform_change_admitted_with_current_approved_plan(self):
+    def test_platform_change_admitted_by_an_approved_plan_run(self):
         self.assertEqual(self.admission(), 0, self.last_output)
-        self.assertIn("scope=platform", self.last_output)
+        self.assertIn(f"run {RUN}", self.last_output)
         blob_requests = [r for r in FakeGitHub.requests if r[1].startswith("/blob/")]
         self.assertTrue(blob_requests)
         self.assertTrue(all(auth is None for _, _, auth in blob_requests))
 
-    def test_platform_change_without_plan_line_is_held(self):
-        self.set_reviews(approve(body="LGTM"))
-        self.assertEqual(self.admission(), 1)
+    def test_platform_change_needs_a_plan(self):
+        self.make_approve_run()
+        self.assertEqual(self.admission(), 1, "an approve request cannot admit a platform change")
+        self.assertIn("approves without a plan", self.last_output)
 
-    def test_plan_line_with_crlf(self):
-        self.set_reviews(approve(body="Plan reviewed.\r\n" + APPROVAL + "\r\n"))
+    def test_privileged_change_admitted_by_an_approve_or_plan_run(self):
+        self.set_merge({"tools/ci/oci-session.sh": "x"})
+        self.assertEqual(self.admission(), 1, "the plan run's receipt has another merge tree")
+        tree = FakeGitHub.routes[f"{R}/git/commits/{MERGE}"]["tree"]["sha"]
+        self.make_approve_run()
+        self.set_receipt(merge_tree=tree)
         self.assertEqual(self.admission(), 0, self.last_output)
 
-    def test_plan_approval_by_author_is_ignored(self):
-        self.set_reviews(approve(login="author1"))
-        self.assertEqual(self.admission(), 1)
+    def test_admission_approval_refusals(self):
+        approvals = f"{R}/actions/runs/{RUN}/approvals"
+        cases = {
+            "no approval": [],
+            "rejected": [admission_approval(state="rejected")],
+            "approved then rejected": [admission_approval(), admission_approval("maintainer3", "rejected")],
+            "author": [admission_approval("author1")],
+            "dispatcher": [admission_approval("maintainer2")],
+            "not an OWNERS approver": [admission_approval("outsider")],
+            "other environment": [{"state": "approved", "user": {"login": "maintainer1"},
+                                   "environments": [{"name": "oci-terraform-plan"}]}],
+        }
+        for name, value in cases.items():
+            with self.subTest(name):
+                FakeGitHub.routes[approvals] = value
+                self.assertEqual(self.admission(), 1, self.last_output)
 
-    def test_wrong_digest(self):
-        self.set_reviews(approve(body=APPROVAL.replace(DIGEST, "0" * 64)))
-        self.assertEqual(self.admission(), 1)
+    def test_review_changes_do_not_withdraw_immutable_evidence(self):
+        # Withdrawal happens natively (changes requested, /hold) at the merge decision.
+        self.set_reviews(approve(state="DISMISSED"))
+        self.assertEqual(self.admission(), 0, self.last_output)
 
-    def test_tampered_plan_artifact(self):
-        FakeGitHub.routes["/blob/12"] = zipped("plan.age", b"other bytes")
-        self.assertEqual(self.admission(), 1)
-
-    def test_run_must_be_current_successful_dispatch(self):
-        run = FakeGitHub.routes[f"{R}/actions/runs/{RUN}"]
-        for key, value in (("conclusion", "failure"), ("run_attempt", 2), ("event", "push"),
-                           ("path", ".github/workflows/other.yml"), ("head_branch", "topic"),
-                           ("display_title", f"OCI plan PR #8 at {HEAD}"), ("status", "in_progress")):
-            with self.subTest(key=key):
-                FakeGitHub.routes[f"{R}/actions/runs/{RUN}"] = dict(run, **{key: value})
+    def test_run_must_be_a_successful_first_attempt_dispatch(self):
+        run = dict(self.run_route())
+        for key, value in (("conclusion", "failure"), ("conclusion", "cancelled"), ("run_attempt", 2),
+                           ("event", "push"), ("path", ".github/workflows/other.yml"), ("head_branch", "topic"),
+                           ("status", "in_progress"), ("repository", {"full_name": "someone/test-infra"})):
+            with self.subTest(key=key, value=value):
+                runs = FakeGitHub.routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
+                runs["workflow_runs"][0] = dict(run, **{key: value})
                 self.assertEqual(self.admission(), 1)
 
-    def test_unknown_run_is_refused_not_error(self):
-        del FakeGitHub.routes[f"{R}/actions/runs/{RUN}"]
+    def test_other_titles_are_ignored(self):
+        runs = FakeGitHub.routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
+        runs["workflow_runs"][0] = dict(runs["workflow_runs"][0], display_title=f"OCI plan PR #8 at {HEAD}")
         self.assertEqual(self.admission(), 1)
 
-    def test_master_moved_invalidates_plan(self):
+    def test_superseding_runs_neither_admit_nor_withdraw(self):
+        runs = FakeGitHub.routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
+        newer = dict(self.run_route(), id=RUN + 5, status="in_progress", conclusion=None)
+        runs["workflow_runs"].insert(0, newer)
+        self.assertEqual(self.admission(), 0, self.last_output)
+        self.assertIn(f"run {RUN}", self.last_output)
+
+    def test_receipt_and_artifact_must_match_the_current_tuple(self):
+        for key, value in (("head_sha", OLD), ("merge_tree", OLD), ("pull_request", 8), ("kind", "approve"),
+                           ("run_id", RUN + 1), ("digest", "sha256:" + "0" * 64), ("base_sha", OLD)):
+            with self.subTest(key=key):
+                FakeGitHub.routes = base_routes(self.server)
+                self.set_receipt(**{key: value})
+                self.assertEqual(self.admission(), 1)
+        FakeGitHub.routes = base_routes(self.server)
+        FakeGitHub.routes["/blob/12"] = zipped("plan.age", b"other bytes")
+        self.assertEqual(self.admission(), 1, "tampered plan artifact")
+
+    def test_master_moved_invalidates_the_plan(self):
         routes = FakeGitHub.routes
         routes[f"{R}/git/ref/heads/master"] = {"object": {"sha": NEW_MASTER}}
         routes[f"{R}/git/commits/{NEW_MASTER}"] = routes[f"{R}/git/commits/{MASTER}"]
@@ -472,12 +491,6 @@ class AdmissionTest(FakeServerTest):
         FakeGitHub.routes[f"{R}/git/commits/{MERGE}"]["parents"] = [{"sha": OLD}, {"sha": HEAD}]
         self.assertEqual(self.admission(), 1)
 
-    def test_superseded_by_newer_plan_run(self):
-        runs = FakeGitHub.routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
-        runs["workflow_runs"].insert(0, {"id": RUN + 5, "display_title": f"OCI plan PR #7 at {HEAD}"})
-        self.assertEqual(self.admission(), 1)
-        self.assertIn("superseded", self.last_output)
-
     def test_expired_or_duplicate_artifacts(self):
         key = f"{R}/actions/runs/{RUN}/artifacts?name=oci-plan-receipt-{ATTEMPT}"
         original = FakeGitHub.routes[key]["artifacts"][0]
@@ -486,57 +499,38 @@ class AdmissionTest(FakeServerTest):
         FakeGitHub.routes[key] = {"artifacts": [original, dict(original, id=13)]}
         self.assertEqual(self.admission(), 1)
 
-    def test_receipt_tuple_mismatch(self):
-        receipt = json.loads(zipfile.ZipFile(io.BytesIO(FakeGitHub.routes["/blob/11"])).read("receipt.json"))
-        for key, value in (("head_sha", OLD), ("merge_tree", OLD), ("pull_request", 8),
-                           ("run_id", RUN + 1), ("digest", "sha256:" + "0" * 64)):
+    def test_evidence_read_failures_hold(self):
+        for key in (f"{R}/actions/runs/{RUN}/approvals", f"{R}/actions/runs/{RUN}/artifacts",
+                    f"{R}/actions/workflows/terraform-oci.yml/runs"):
             with self.subTest(key=key):
-                FakeGitHub.routes["/blob/11"] = zipped("receipt.json", json.dumps(dict(receipt, **{key: value})))
-                self.assertEqual(self.admission(), 1)
+                FakeGitHub.routes = base_routes(self.server)
+                for route in [k for k in FakeGitHub.routes if k.split("?")[0] == key]:
+                    FakeGitHub.routes[route] = (500, b"{}", {})
+                self.assertEqual(self.admission(), 2)
 
-    def test_evidence_changing_during_evaluation_is_refused(self):
-        reviews = [approve()]
+    def test_pr_changing_during_evaluation_is_refused(self):
+        pr = FakeGitHub.routes[f"{R}/pulls/7"]
         calls = []
 
         def changing(_):
             calls.append(1)
-            return [] if len(calls) > 1 else reviews
-        FakeGitHub.routes[f"{R}/pulls/7/reviews"] = changing
+            return pr if len(calls) == 1 else dict(pr, head={"sha": OLD, "repo": {"full_name": REPO}})
+        FakeGitHub.routes[f"{R}/pulls/7"] = changing
         self.assertEqual(self.admission(), 1)
         self.assertIn("changed during evaluation", self.last_output)
 
-    def test_new_plan_run_during_evaluation_is_refused(self):
-        key = f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"
-        original = FakeGitHub.routes[key]
-        calls = []
-
-        def growing(_):
-            calls.append(1)
-            if len(calls) == 1:
-                return original
-            return {"workflow_runs": [{"id": RUN + 9, "display_title": f"OCI plan PR #7 at {HEAD}"}]
-                    + original["workflow_runs"]}
-        FakeGitHub.routes[key] = growing
+    def test_unknown_run_is_refused_not_error(self):
+        del FakeGitHub.routes[f"{R}/actions/runs/{RUN}/artifacts?name=oci-plan-receipt-{ATTEMPT}"]
+        FakeGitHub.routes[f"{R}/actions/runs/{RUN}/artifacts"] = (404, b"{}", {})
         self.assertEqual(self.admission(), 1)
 
-    def test_paginated_reviews(self):
-        api = f"http://127.0.0.1:{self.server.server_port}"
-        FakeGitHub.routes[f"{R}/pulls/7/reviews"] = (200, [approve(body="", review_id=9)],
-                                                     {"Link": f'<{api}{R}/pulls/7/reviews?page=2>; rel="next"'})
-        FakeGitHub.routes[f"{R}/pulls/7/reviews?page=2"] = [approve(review_id=10)]
-        self.assertEqual(self.admission(), 0, self.last_output)
-
     def test_pagination_cannot_leave_the_api(self):
-        FakeGitHub.routes[f"{R}/pulls/7/reviews"] = (200, [approve()],
-                                                     {"Link": '<https://example.com/x>; rel="next"'})
-        self.assertEqual(self.admission(), 2)
-
-    def test_server_error_fails_closed(self):
-        FakeGitHub.routes[f"{R}/pulls/7/reviews"] = (500, b"{}", {})
+        key = f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"
+        FakeGitHub.routes[key] = (200, FakeGitHub.routes[key], {"Link": '<https://example.com/x>; rel="next"'})
         self.assertEqual(self.admission(), 2)
 
     def test_malformed_data_fails_closed(self):
-        FakeGitHub.routes[f"{R}/pulls/7/reviews"] = [approve(), "junk"]
+        FakeGitHub.routes[f"{R}/actions/runs/{RUN}/approvals"] = [admission_approval(), "junk"]
         self.assertEqual(self.admission(), 2)
 
     def test_merge_queue_events_are_refused(self):
@@ -544,84 +538,10 @@ class AdmissionTest(FakeServerTest):
                                       "--event", "merge_group"), 1)
 
 
-class RefreshTest(FakeServerTest):
-    def check_runs(self, *runs):
-        FakeGitHub.routes[f"{R}/commits/{HEAD}/check-runs?check_name=oci-plan-admission&filter=latest"] = {
-            "total_count": len(runs), "check_runs": list(runs)}
-
-    def run_obj(self, conclusion, completed="2026-11-30T12:05:00Z", run_id=501, slug="github-actions"):
-        return {"id": run_id, "name": "oci-plan-admission", "status": "completed", "conclusion": conclusion,
-                "completed_at": completed, "app": {"slug": slug}}
-
-    def refresh(self):
-        return self.run_cli("refresh", "--repo", REPO, "--pr", "7")
-
-    def test_withdrawn_approval_reruns_a_green_result(self):
-        self.set_reviews(approve(), approve(state="CHANGES_REQUESTED", review_id=2))
-        self.assertEqual(self.refresh(), 0, self.last_output)
-        self.assertEqual(self.reruns(), [f"{R}/actions/jobs/501/rerun"])
-
-    def test_dismissed_approval_reruns_a_green_result(self):
-        self.set_reviews(approve(state="DISMISSED"))
-        self.assertEqual(self.refresh(), 0)
-        self.assertEqual(self.reruns(), [f"{R}/actions/jobs/501/rerun"])
-
-    def test_superseding_plan_reruns_a_green_result(self):
-        runs = FakeGitHub.routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
-        runs["workflow_runs"].insert(0, {"id": RUN + 1, "display_title": f"OCI plan PR #7 at {HEAD}"})
-        self.assertEqual(self.refresh(), 0)
-        self.assertEqual(self.reruns(), [f"{R}/actions/jobs/501/rerun"])
-
-    def test_rerun_of_the_producer_reruns_a_green_result(self):
-        FakeGitHub.routes[f"{R}/actions/runs/{RUN}"]["run_attempt"] = 2
-        self.assertEqual(self.refresh(), 0)
-        self.assertEqual(len(self.reruns()), 1)
-
-    def test_current_green_result_is_left_alone(self):
-        self.assertEqual(self.refresh(), 0, self.last_output)
-        self.assertEqual(self.reruns(), [])
-
-    def test_failed_result_reruns_only_after_new_approval(self):
-        self.check_runs(self.run_obj("failure", completed="2026-11-30T11:00:00Z"))
-        self.assertEqual(self.refresh(), 0)
-        self.assertEqual(len(self.reruns()), 1, "approval at 12:00 is newer than the failure")
-        FakeGitHub.requests = []
-        self.check_runs(self.run_obj("failure", completed="2026-11-30T13:00:00Z"))
-        self.assertEqual(self.refresh(), 0)
-        self.assertEqual(self.reruns(), [], "no loop when the evidence predates the result")
-
-    def test_other_apps_and_running_results_are_ignored(self):
-        self.set_reviews()
-        self.check_runs(self.run_obj("success", slug="some-app"),
-                        dict(self.run_obj("success", run_id=502), status="in_progress"))
-        self.assertEqual(self.refresh(), 0)
-        self.assertEqual(self.reruns(), [])
-
-    def test_incomplete_check_list_fails_closed(self):
-        key = f"{R}/commits/{HEAD}/check-runs?check_name=oci-plan-admission&filter=latest"
-        FakeGitHub.routes[key]["total_count"] = 2
-        self.assertEqual(self.refresh(), 2)
-
-    def test_reconcile_skips_unrelated_results(self):
-        FakeGitHub.routes[f"{R}/pulls?base=master&state=open"] = [FakeGitHub.routes[f"{R}/pulls/7"]]
-        FakeGitHub.routes[f"{R}/check-runs/501/annotations"] = [
-            {"title": "oci-plan-admission", "message": "scope=none"}]
-        self.set_reviews()
-        self.assertEqual(self.run_cli("reconcile", "--repo", REPO), 0, self.last_output)
-        self.assertEqual(self.reruns(), [])
-        self.assertFalse([r for r in FakeGitHub.requests if "/git/trees/" in r[1]], "no evaluation")
-
-    def test_reconcile_reruns_stale_relevant_results(self):
-        FakeGitHub.routes[f"{R}/pulls?base=master&state=open"] = [FakeGitHub.routes[f"{R}/pulls/7"]]
-        self.set_reviews(approve(state="DISMISSED"))
-        self.assertEqual(self.run_cli("reconcile", "--repo", REPO), 0, self.last_output)
-        self.assertEqual(self.reruns(), [f"{R}/actions/jobs/501/rerun"])
-
-
 class DispatchTest(FakeServerTest):
-    def dispatch(self, *extra, actor="maintainer2", head=HEAD, trusted=MASTER):
-        return self.run_cli("dispatch-check", "--repo", REPO, "--pr", "7", "--head", head,
-                            "--trusted-sha", trusted, "--actor", actor, *extra)
+    def dispatch(self, *extra, actor="maintainer2", head=HEAD, trusted=MASTER, operation="plan"):
+        return self.run_cli("dispatch-check", "--repo", REPO, "--operation", operation, "--pr", "7",
+                            "--head", head, "--trusted-sha", trusted, "--actor", actor, *extra)
 
     def merge_tree(self):
         return FakeGitHub.routes[f"{R}/git/commits/{MERGE}"]["tree"]["sha"]
@@ -637,6 +557,14 @@ class DispatchTest(FakeServerTest):
         self.assertEqual(self.dispatch("--base", MASTER, "--merge", MERGE, "--tree", self.merge_tree()), 0)
         self.assertFalse(os.path.exists(self.output))
         self.assertEqual(self.dispatch("--base", MASTER, "--merge", MERGE, "--tree", OLD), 1)
+
+    def test_approve_needs_only_the_admission_environment(self):
+        FakeGitHub.routes[f"{R}/environments/oci-terraform-plan"]["can_admins_bypass"] = True
+        self.assertEqual(self.dispatch(operation="plan"), 1)
+        self.assertEqual(self.dispatch(operation="approve"), 0, self.last_output)
+        FakeGitHub.routes[f"{R}/environments/oci-plan-admission"]["can_admins_bypass"] = True
+        self.assertEqual(self.dispatch(operation="approve"), 1)
+        self.assertEqual(self.dispatch(operation="deploy"), 1, "not a request operation")
 
     def test_dispatch_refusals(self):
         pr = FakeGitHub.routes[f"{R}/pulls/7"]
@@ -656,10 +584,17 @@ class DispatchTest(FakeServerTest):
         self.assertEqual(self.dispatch(head=OLD), 1, "head changed")
         self.assertEqual(self.dispatch(trusted=OLD), 1, "master moved")
         self.assertEqual(self.dispatch(head="b" * 39), 1, "invalid input")
-        self.assertEqual(self.run_cli("dispatch-check", "--repo", "falcosecurity/falco", "--pr", "7",
-                                      "--head", HEAD, "--trusted-sha", MASTER, "--actor", "x"), 1)
-        self.set_reviews(approve(login="author1", body=""))
-        self.assertEqual(self.dispatch(), 1, "self-approval only")
+        self.assertEqual(self.run_cli("dispatch-check", "--repo", "falcosecurity/falco", "--operation", "plan",
+                                      "--pr", "7", "--head", HEAD, "--trusted-sha", MASTER, "--actor", "x"), 1)
+        for name, reviews in {
+                "self-approval only": [approve(login="author1")],
+                "prior head": [approve(commit=OLD)],
+                "dismissed": [approve(state="DISMISSED")],
+                "changes requested later": [approve(), approve(state="CHANGES_REQUESTED", review_id=2)],
+                "bot": [dict(approve(), user={"login": "maintainer1", "type": "Bot"})]}.items():
+            with self.subTest(name):
+                self.set_reviews(*reviews)
+                self.assertEqual(self.dispatch(), 1)
 
     def test_environment_protection_is_required(self):
         env = FakeGitHub.routes[f"{R}/environments/oci-terraform-plan"]
@@ -684,6 +619,7 @@ class DispatchTest(FakeServerTest):
             "extra branch": {"total_count": 2, "branch_policies": branches["branch_policies"] + [
                 {"name": "release/*", "type": "branch"}]},
             "tag": {"total_count": 1, "branch_policies": [{"name": "master", "type": "tag"}]},
+            "missing type": {"total_count": 1, "branch_policies": [{"name": "master"}]},
             "other branch": {"total_count": 1, "branch_policies": [{"name": "main", "type": "branch"}]},
         }
         for name, value in env_variants.items():
@@ -700,55 +636,70 @@ class DispatchTest(FakeServerTest):
         self.assertEqual(self.run_cli("env-check", "--repo", REPO), 2, "incomplete read")
         FakeGitHub.routes[branches_key] = branches
         self.assertEqual(self.run_cli("env-check", "--repo", REPO), 0, self.last_output)
+        FakeGitHub.routes[f"{R}/environments/oci-plan-admission"]["can_admins_bypass"] = True
+        self.assertEqual(self.run_cli("env-check", "--repo", REPO), 1, "the admission environment too")
 
     def test_deploy_check(self):
-        self.assertEqual(self.run_cli("deploy-check", "--repo", REPO, "--trusted-sha", MASTER), 0)
+        FakeGitHub.routes[f"{R}/environments/oci-plan-admission"]["can_admins_bypass"] = True
+        self.assertEqual(self.run_cli("deploy-check", "--repo", REPO, "--trusted-sha", MASTER), 0,
+                         "deployments do not use the admission environment")
         self.assertEqual(self.run_cli("deploy-check", "--repo", REPO, "--trusted-sha", OLD), 1)
         self.assertIn("superseded", self.last_output)
 
 
 class ReceiptTest(FakeServerTest):
-    def receipt(self, merge=MERGE, attempt="1"):
-        out = os.path.join(self.tmp.name, "receipt.json")
+    def call(self, command, kind="plan", merge=MERGE, attempt="1", out=None):
         tree = FakeGitHub.routes[f"{R}/git/commits/{MERGE}"]["tree"]["sha"]
-        code = self.run_cli("receipt", "--repo", REPO, "--pr", "7", "--head", HEAD, "--base", MASTER,
-                            "--merge", merge, "--tree", tree, "--run-id", str(RUN), "--attempt", attempt,
-                            "--workflow-sha", MASTER, "--actor", "maintainer2", "--out", out)
-        return code, out
+        args = [command, "--repo", REPO, "--kind", kind, "--pr", "7", "--head", HEAD, "--base", MASTER,
+                "--merge", merge, "--tree", tree, "--run-id", str(RUN), "--attempt", attempt,
+                "--workflow-sha", MASTER, "--actor", "maintainer2"]
+        return self.run_cli(*args, *(["--out", out] if out else []))
 
-    def test_receipt_with_an_eleven_digit_run_id(self):
+    def receipt(self, **kwargs):
+        out = os.path.join(self.tmp.name, "receipt.json")
+        return self.call("receipt", out=out, **kwargs), out
+
+    def test_plan_receipt_with_an_eleven_digit_run_id(self):
         code, out = self.receipt()
         self.assertEqual(code, 0, self.last_output)
         with open(out) as handle:
             receipt = json.load(handle)
         self.assertEqual((receipt["run_id"], receipt["digest"]), (RUN, f"sha256:{DIGEST}"))
-        self.assertEqual(receipt["artifact"], f"oci-plan-{RUN}-1")
         expected = json.loads(zipfile.ZipFile(io.BytesIO(FakeGitHub.routes["/blob/11"])).read("receipt.json"))
         self.assertEqual(receipt, expected, "the admission gate accepts what the receipt job issues")
-        with open(self.env["GITHUB_STEP_SUMMARY"]) as handle:
-            self.assertIn(APPROVAL, handle.read())
 
-    def test_receipt_refuses_moved_tuple(self):
-        code, out = self.receipt(merge=OLD)
-        self.assertEqual(code, 1)
-        self.assertFalse(os.path.exists(out))
+    def test_approve_receipt_has_no_plan(self):
+        code, out = self.receipt(kind="approve")
+        self.assertEqual(code, 0, self.last_output)
+        with open(out) as handle:
+            receipt = json.load(handle)
+        self.assertEqual((receipt["kind"], receipt["artifact"], receipt["digest"]), ("approve", None, None))
 
-    def test_receipt_rechecks_the_review(self):
+    def test_receipt_refusals(self):
+        self.assertEqual(self.receipt(merge=OLD)[0], 1, "moved tuple")
+        self.assertEqual(self.receipt(attempt="2")[0], 1, "second attempt")
+        self.assertEqual(self.receipt(kind="deploy")[0], 1, "unknown kind")
         self.set_reviews(approve(state="DISMISSED"))
         code, out = self.receipt()
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 1, "the independent review is rechecked")
         self.assertFalse(os.path.exists(out))
 
+    def test_admit_check(self):
+        self.assertEqual(self.call("admit-check"), 0, self.last_output)
+        self.assertEqual(self.call("admit-check", merge=OLD), 1, "PR moved while waiting for approval")
+        receipt = json.loads(zipfile.ZipFile(io.BytesIO(FakeGitHub.routes["/blob/11"])).read("receipt.json"))
+        FakeGitHub.routes["/blob/11"] = zipped("receipt.json", json.dumps(dict(receipt, digest="sha256:" + "0" * 64)))
+        self.assertEqual(self.call("admit-check"), 1, "receipt does not match the plan artifact")
+
     def test_comment_updates_only_its_own_comment(self):
-        receipt = os.path.join(self.tmp.name, "receipt.json")
-        with open(receipt, "w") as handle:
-            json.dump({"run_id": RUN, "run_attempt": 1, "digest": f"sha256:{DIGEST}",
-                       "head_sha": HEAD, "base_sha": MASTER, "merge_sha": MERGE}, handle)
+        code, receipt = self.receipt()
+        self.assertEqual(code, 0)
         forged = {"id": 5, "user": {"login": "someone", "id": 1}, "body": oci_plan.COMMENT_MARKER}
         FakeGitHub.routes[f"{R}/issues/7/comments"] = [forged]
         self.assertEqual(self.run_cli("comment", "--repo", REPO, "--pr", "7", "--receipt", receipt), 0)
         self.assertEqual(FakeGitHub.requests[-1][:2], ("POST", f"{R}/issues/7/comments"))
-        self.assertIn(APPROVAL, FakeGitHub.requests[-1][2]["body"])
+        self.assertIn("oci-plan-admission", FakeGitHub.requests[-1][2]["body"])
+        self.assertIn(DIGEST, FakeGitHub.requests[-1][2]["body"])
         own = {"id": 6, "user": {"login": "github-actions[bot]", "id": 41898282},
                "body": oci_plan.COMMENT_MARKER + "\nold"}
         FakeGitHub.routes[f"{R}/issues/7/comments"] = [forged, own]
@@ -764,6 +715,8 @@ class ApplyApprovalTest(FakeServerTest):
     def setUp(self):
         super().setUp()
         FakeGitHub.routes[f"{R}/actions/runs/{RUN}"].update(event="push", display_title=f"OCI deploy {MASTER}")
+        FakeGitHub.routes[f"{R}/actions/runs/{RUN}/approvals"] = [
+            {"state": "approved", "user": {"login": "maintainer2"}, "environments": [{"name": "oci-terraform-apply"}]}]
 
     def test_apply_approval_with_an_eleven_digit_run_id(self):
         self.assertEqual(self.apply_approval(), 0, self.last_output)
