@@ -8,53 +8,46 @@ fail() {
   exit 1
 }
 
-check_pull_request() {
-  [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ && "${REVIEWED_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
-    || fail 'A valid PR number and exact reviewed head SHA are required.'
-  local pr merge parents attempt
-  # GitHub can briefly return null while computing the test merge commit.
-  for attempt in 1 2 3; do
-    pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER")
-    [[ "$(jq -r .mergeable <<< "$pr")" != null ]] && break
-    sleep 2
-  done
-  jq -e --arg head "$REVIEWED_SHA" --arg repo "$GITHUB_REPOSITORY" '
-    .state == "open" and .base.ref == "master" and .base.repo.full_name == $repo
-    and .head.sha == $head and .mergeable == true
-    and (.base.sha | test("^[0-9a-f]{40}$"))
-    and (.merge_commit_sha | test("^[0-9a-f]{40}$"))' <<< "$pr" >/dev/null \
-    || fail 'The PR must be open, mergeable and target master at the exact reviewed SHA.'
-  merge=$(jq -r .merge_commit_sha <<< "$pr")
-  parents=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$merge" --jq '[.parents[].sha] | join(" ")')
-  [[ "$parents" == "$(jq -r .base.sha <<< "$pr") $REVIEWED_SHA" ]] \
-    || fail 'The PR merge commit does not match its base and head.'
-  if [[ "${1:-}" == recheck ]]; then
-    [[ "$(jq -r .base.sha <<< "$pr")" == "$BASE_SHA" && "$merge" == "$PLAN_REF" &&
-       "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/master" --jq .object.sha)" == "$BASE_SHA" ]] \
-      || fail 'The PR or master changed after approval was requested; start a new plan.'
-  else
-    [[ "$(jq -r .base.sha <<< "$pr")" == "$trusted_ref" ]] \
-      || fail 'Master changed during preflight; start a new plan.'
-    printf 'ref=%s\nbase_sha=%s\nhead_sha=%s\n' "$merge" "$trusted_ref" "$REVIEWED_SHA" >> "$GITHUB_OUTPUT"
-    printf '### OCI Terraform approval\n\nPR #%s, head `%s`, base `%s`, merge `%s`.\n' \
-      "$PR_NUMBER" "$REVIEWED_SHA" "$trusted_ref" "$merge" >> "$GITHUB_STEP_SUMMARY"
-  fi
-  gh api "repos/$GITHUB_REPOSITORY/environments/oci-terraform-plan" \
-    | jq -e '.can_admins_bypass == false and any(.protection_rules[]?;
-        .type == "required_reviewers" and (.reviewers | length) > 0)' >/dev/null \
-    || fail 'oci-terraform-plan requires reviewers and disabled admin bypass.'
+helper="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/oci_plan.py"
+[[ "${GITHUB_REPOSITORY:-}" == falcosecurity/test-infra && "${GITHUB_REF:-}" == refs/heads/master &&
+   "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail 'OCI Terraform runs only from upstream master.'
+
+check_deployment() {
+  [[ -z "${PR_NUMBER:-}" && -z "${REVIEWED_SHA:-}" ]] \
+    || fail 'A deployment uses trusted master only; leave the PR inputs empty.'
+  python3 -I -B "$helper" deploy-check --repo "$GITHUB_REPOSITORY" --trusted-sha "$GITHUB_SHA"
 }
 
+check_plan() {
+  python3 -I -B "$helper" dispatch-check --repo "$GITHUB_REPOSITORY" \
+    --pr "${PR_NUMBER:-}" --head "${REVIEWED_SHA:-}" \
+    --trusted-sha "$GITHUB_SHA" --actor "${GITHUB_TRIGGERING_ACTOR:-}" "$@"
+}
+
+operation() {
+  case "${GITHUB_EVENT_NAME:-}:${OPERATION:-}" in
+    push:|workflow_dispatch:deploy) echo deploy ;;
+    workflow_dispatch:plan) echo plan ;;
+    *) fail 'OCI Terraform accepts a master push, operation=deploy or a reviewed operation=plan only.' ;;
+  esac
+}
+
+# Recheck immediately before authentication and before issuing a result. It
+# reads only the API and its own trusted directory, never the working tree.
 if [[ "${1:-}" == recheck ]]; then
-  check_pull_request recheck
+  op=$(operation)
+  case "$op" in
+    deploy) check_deployment ;;
+    plan) check_plan --base "${BASE_SHA:-}" --merge "${MERGE_SHA:-}" --tree "${MERGE_TREE:-}" ;;
+  esac
   exit 0
 fi
 
-# Master is resolved after acquiring deployment concurrency, never from PR code.
+# The preflight runs in the checkout of the triggering master revision.
+trusted_ref=$(git rev-parse HEAD)
+[[ "$trusted_ref" == "$GITHUB_SHA" ]] || fail 'The trusted checkout is not the triggering revision.'
 version=$(tr -d '\n\r' < config/clusters/oci/.terraform-version)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail 'Invalid trusted Terraform version.'
-trusted_ref=$(git rev-parse HEAD)
-printf 'terraform=%s\ntrusted_ref=%s\nref=%s\n' "$version" "$trusted_ref" "$trusted_ref" >> "${GITHUB_OUTPUT:?}"
 
 for required in OCI_OIDC_DOMAIN_URL OCI_OIDC_CLIENT_ID OCI_TENANCY_OCID STATE_BACKEND; do
   [[ -n "${!required:-}" ]] || fail "Missing OCI Terraform prerequisite: $required"
@@ -66,12 +59,9 @@ jq -e 'type == "object" and (keys == ["bucket","key","namespace","region"])
   and .region == "eu-frankfurt-1"' <<< "$STATE_BACKEND" >/dev/null 2>&1 \
   || fail 'Invalid OCI Terraform backend configuration.'
 
-case "${GITHUB_EVENT_NAME:-}:${OPERATION:-}" in
-  push:) ;;
-  workflow_dispatch:verify)
-    [[ -z "${PR_NUMBER:-}" && -z "${REVIEWED_SHA:-}" ]] \
-      || fail 'Identity verification uses trusted master only; leave PR inputs empty.'
-    ;;
-  workflow_dispatch:plan|pull_request_target:) check_pull_request ;;
-  *) fail 'OCI Terraform requires a master push, identity verification or a reviewed PR plan.' ;;
+op=$(operation)
+case "$op" in
+  deploy) check_deployment ;;
+  plan) check_plan ;;
 esac
+printf 'operation=%s\nterraform=%s\ntrusted_ref=%s\n' "$op" "$version" "$trusted_ref" >> "${GITHUB_OUTPUT:?}"

@@ -72,6 +72,36 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --checkout candidate --revision "$CANDIDATE_SHA" \
             --actionlint "$tools/actionlint" --zizmor "$tools/zizmor"
 
+  # Always reported. Repositories other than test-infra and PRs that change no
+  # OCI platform, bootstrap or privileged path pass explicitly.
+  oci-plan-admission:
+    name: oci-plan-admission
+    needs: source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # plan runs, receipts and encrypted plan artifacts
+      contents: read # master ref, OWNERS, merge commit and trusted checkout
+      pull-requests: read # the PR, its files and reviews
+    steps:
+      - name: Fetch the trusted OCI admission check
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: falcosecurity/test-infra
+          ref: ${{ needs.source.outputs.sha }}
+          path: policy
+          sparse-checkout: tools/ci/oci_plan.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Admit only independently approved current OCI plans
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 -I -B policy/tools/ci/oci_plan.py admission --repo "$GITHUB_REPOSITORY" \
+            --pr "$PR_NUMBER" --head "$HEAD_SHA" --event "$GITHUB_EVENT_NAME"
+
   managed-chart-policy:
     name: managed-chart-policy
     if: github.repository == 'falcosecurity/charts'
