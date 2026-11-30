@@ -100,6 +100,7 @@ def build_tree(routes, files):
 class FakeGitHub(http.server.BaseHTTPRequestHandler):
     routes = {}
     requests = []
+    created = []
 
     def log_message(self, *args):
         pass
@@ -120,6 +121,8 @@ class FakeGitHub(http.server.BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         query = dict(urllib.parse.parse_qsl(parsed.query))
         query.pop("per_page", None)
+        if "created" in query:
+            self.created.append(query.pop("created"))
         key = parsed.path + ("?" + urllib.parse.urlencode(sorted(query.items())) if query else "")
         route = self.routes.get(key, self.routes.get(parsed.path))
         if route is None:
@@ -127,6 +130,10 @@ class FakeGitHub(http.server.BaseHTTPRequestHandler):
         if callable(route):
             route = route(self)
         status, body, headers = route if isinstance(route, tuple) else (200, route, {})
+        if isinstance(body, dict):
+            for listing in ("workflow_runs", "artifacts"):
+                if isinstance(body.get(listing), list) and "total_count" not in body:
+                    body = dict(body, total_count=len(body[listing]))
         if not isinstance(body, bytes):
             body = json.dumps(body).encode()
         return self._reply(status, body, headers)
@@ -184,12 +191,14 @@ def base_routes(server):
         f"{R}/git/ref/heads/master": {"object": {"sha": MASTER}},
         f"{R}/pulls/7": {
             "number": 7, "state": "open", "mergeable": True, "user": user("author1"),
+            "created_at": "2026-11-29T08:00:00Z",
             "merge_commit_sha": MERGE,
             "base": {"ref": "master", "sha": MASTER, "repo": {"full_name": REPO}},
             "head": {"sha": HEAD, "repo": {"full_name": REPO}},
         },
-        f"{R}/git/commits/{MERGE}": {"parents": [{"sha": MASTER}, {"sha": HEAD}], "tree": {"sha": merge_tree}},
-        f"{R}/git/commits/{MASTER}": {"parents": [{"sha": OLD}], "tree": {"sha": master_tree}},
+        f"{R}/git/commits/{MERGE}": {"sha": MERGE, "parents": [{"sha": MASTER}, {"sha": HEAD}],
+                                     "tree": {"sha": merge_tree}},
+        f"{R}/git/commits/{MASTER}": {"sha": MASTER, "parents": [{"sha": OLD}], "tree": {"sha": master_tree}},
         f"{R}/contents/OWNERS?ref={MASTER}": owners,
         f"{R}/pulls/7/reviews": [approve()],
         f"{R}/actions/runs/{RUN}": {
@@ -217,7 +226,7 @@ def base_routes(server):
         f"{R}/commits/{MASTER}/pulls": [{"number": 7, "user": user("author1")}],
     })
     for name in ("oci-terraform-plan", "oci-terraform-apply", "oci-plan-admission"):
-        routes[f"{R}/environments/{name}"] = environment()
+        routes[f"{R}/environments/{name}"] = dict(environment(), name=name)
         routes[f"{R}/environments/{name}/deployment-branch-policies"] = copy.deepcopy(branches)
     runs = routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
     runs["workflow_runs"] = [routes[f"{R}/actions/runs/{RUN}"],
@@ -243,6 +252,7 @@ class FakeServerTest(unittest.TestCase):
     def setUp(self):
         FakeGitHub.routes = base_routes(self.server)
         FakeGitHub.requests = []
+        FakeGitHub.created = []
         self.tmp = tempfile.TemporaryDirectory()
         self.output = os.path.join(self.tmp.name, "output")
         self.env = {"GH_TOKEN": "fake-token",
@@ -594,6 +604,84 @@ class AdmissionTest(FakeServerTest):
                 mutate(FakeGitHub.routes)
                 self.assertEqual(self.admission(), 2, self.last_output)
 
+    def test_requests_are_searched_since_the_pr_opened(self):
+        self.assertEqual(self.admission(), 0, self.last_output)
+        self.assertTrue(FakeGitHub.created)
+        self.assertTrue(all(c == ">=2026-11-29T08:00:00Z" for c in FakeGitHub.created))
+        FakeGitHub.routes[f"{R}/pulls/7"].pop("created_at")
+        self.assertEqual(self.admission(), 2, "no creation time, no bounded search")
+
+    def test_listing_completeness(self):
+        key = f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"
+        api = f"http://127.0.0.1:{self.server.server_port}"
+        rows = FakeGitHub.routes[key]["workflow_runs"]
+        pages = {
+            "complete multi-page": ((rows[:1], len(rows)), (rows[1:], len(rows)), 0),
+            "count changes between pages": ((rows[:1], len(rows)), (rows[1:], len(rows) + 1), 2),
+            "short": ((rows[:1], len(rows) + 3), (rows[1:], len(rows) + 3), 2),
+            "over the search limit": ((rows[:1], 1500), (rows[1:], 1500), 2),
+        }
+        for name, (first, second, code) in pages.items():
+            with self.subTest(name):
+                FakeGitHub.routes[key] = (200, {"workflow_runs": first[0], "total_count": first[1]},
+                                          {"Link": f'<{api}{key}&page=2>; rel="next"'})
+                FakeGitHub.routes[key + "&page=2"] = {"workflow_runs": second[0], "total_count": second[1]}
+                self.assertEqual(self.admission(), code, self.last_output)
+        receipt_key = f"{R}/actions/runs/{RUN}/artifacts?name=oci-plan-receipt-{ATTEMPT}"
+        FakeGitHub.routes = base_routes(self.server)
+        FakeGitHub.routes[receipt_key]["total_count"] = 2
+        self.assertEqual(self.admission(), 2, "an artifact listing announcing more rows")
+
+    def test_final_read_binds_the_winning_attempt(self):
+        run_key = f"{R}/actions/runs/{RUN}"
+        for name, change in {"rerun": {"run_attempt": 2, "status": "in_progress", "conclusion": None},
+                             "attempt true": {"run_attempt": True}, "attempt 1.0": {"run_attempt": 1.0},
+                             "now failed": {"conclusion": "failure"}, "other revision": {"head_sha": OLD}}.items():
+            with self.subTest(name):
+                FakeGitHub.routes = base_routes(self.server)
+                listed = dict(FakeGitHub.routes[run_key])
+                FakeGitHub.routes[run_key] = dict(listed, **change)  # the individual run read is the final read
+                runs = FakeGitHub.routes[f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"]
+                runs["workflow_runs"][0] = listed
+                self.assertEqual(self.admission(), 1, self.last_output)
+        for name, change in {"attempt true": {"run_attempt": True}, "attempt 1.0": {"run_attempt": 1.0}}.items():
+            with self.subTest(f"listed {name}"):
+                FakeGitHub.routes = base_routes(self.server)
+                FakeGitHub.routes[run_key].update(change)
+                self.assertEqual(self.admission(), 1)
+        FakeGitHub.routes = base_routes(self.server)
+        self.assertEqual(self.admission(), 0, "an unchanged first-attempt success admits")
+
+    def test_incomplete_final_pr_read_holds(self):
+        pr = FakeGitHub.routes[f"{R}/pulls/7"]
+        for name, final in {"no head": {k: v for k, v in pr.items() if k != "head"},
+                            "not mergeable": dict(pr, mergeable=None),
+                            "another base": dict(pr, base=dict(pr["base"], sha=OLD))}.items():
+            with self.subTest(name):
+                calls = []
+
+                def changing(_, final=final):
+                    calls.append(1)
+                    return pr if len(calls) == 1 else final
+                FakeGitHub.routes[f"{R}/pulls/7"] = changing
+                self.assertIn(self.admission(), (1, 2), self.last_output)
+                self.assertNotEqual(self.admission(), 0)
+
+    def test_object_identifiers_are_bound(self):
+        tree = FakeGitHub.routes[f"{R}/git/commits/{MERGE}"]["tree"]["sha"]
+        cases = {
+            "merge commit without sha": lambda r: r[f"{R}/git/commits/{MERGE}"].pop("sha"),
+            "another merge commit": lambda r: r[f"{R}/git/commits/{MERGE}"].__setitem__("sha", OLD),
+            "master commit without sha": lambda r: r[f"{R}/git/commits/{MASTER}"].pop("sha"),
+            "tree without sha": lambda r: r[f"{R}/git/trees/{tree}"].pop("sha"),
+            "another tree": lambda r: r[f"{R}/git/trees/{tree}"].__setitem__("sha", OLD),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name):
+                FakeGitHub.routes = base_routes(self.server)
+                mutate(FakeGitHub.routes)
+                self.assertEqual(self.admission(), 2, self.last_output)
+
     def test_incomplete_newer_dispatch_on_the_final_read(self):
         key = f"{R}/actions/workflows/terraform-oci.yml/runs?branch=master&event=workflow_dispatch"
         original = FakeGitHub.routes[key]
@@ -675,10 +763,12 @@ class AdmissionTest(FakeServerTest):
     def test_master_moved_invalidates_the_plan(self):
         routes = FakeGitHub.routes
         routes[f"{R}/git/ref/heads/master"] = {"object": {"sha": NEW_MASTER}}
-        routes[f"{R}/git/commits/{NEW_MASTER}"] = routes[f"{R}/git/commits/{MASTER}"]
+        routes[f"{R}/git/commits/{NEW_MASTER}"] = dict(routes[f"{R}/git/commits/{MASTER}"], sha=NEW_MASTER)
         routes[f"{R}/contents/OWNERS?ref={NEW_MASTER}"] = routes[f"{R}/contents/OWNERS?ref={MASTER}"]
         routes[f"{R}/compare/{MASTER}...{NEW_MASTER}"] = {"status": "ahead"}
         routes[f"{R}/git/commits/{MERGE}"]["parents"][0]["sha"] = NEW_MASTER
+        self.assertEqual(self.admission(), 1, "the PR has not caught up with master")
+        routes[f"{R}/pulls/7"]["base"]["sha"] = NEW_MASTER
         self.assertEqual(self.admission(), 1)
         self.assertIn("base_sha", self.last_output)
 
@@ -764,6 +854,21 @@ class DispatchTest(FakeServerTest):
         FakeGitHub.routes[f"{R}/pulls/7"]["user"] = {"login": "dependabot[bot]", "type": "Bot"}
         self.assertEqual(self.dispatch(), 0, self.last_output)
         self.assertEqual(self.dispatch(*recheck), 0, self.last_output)
+
+    def test_latest_decision_must_approve_the_current_head(self):
+        self.set_reviews(approve(review_id=1), approve(review_id=2, commit=OLD))
+        self.assertEqual(self.dispatch(), 1, "an earlier current-head approval followed by a decision on another revision")
+        self.set_reviews(approve(review_id=1, commit=OLD), approve(review_id=2))
+        self.assertEqual(self.dispatch(), 0, self.last_output)
+
+    def test_environment_identity_is_bound(self):
+        for name, value in (("missing", None), ("other", "oci-terraform-apply")):
+            with self.subTest(name):
+                FakeGitHub.routes = base_routes(self.server)
+                env = FakeGitHub.routes[f"{R}/environments/oci-terraform-plan"]
+                env.pop("name") if value is None else env.__setitem__("name", value)
+                self.assertEqual(self.dispatch(), 2)
+                self.assertEqual(self.run_cli("env-check", "--repo", REPO), 2)
 
     def test_malformed_reviews_hold(self):
         for name, review in {
@@ -986,6 +1091,25 @@ class ApplyApprovalTest(FakeServerTest):
         self.setUp_run()
         FakeGitHub.routes[f"{R}/commits/{MASTER}"]["author"] = None
         self.assertEqual(self.apply_approval(), 0, "an author without a GitHub account is not an identity")
+
+    def test_commit_identities_omitted_or_null(self):
+        for key in ("author", "committer"):
+            with self.subTest(omitted=key):
+                FakeGitHub.routes = base_routes(self.server)
+                self.setUp_run()
+                FakeGitHub.routes[f"{R}/commits/{MASTER}"].pop(key)
+                self.assertEqual(self.apply_approval(), 2)
+            with self.subTest(null=key):
+                FakeGitHub.routes = base_routes(self.server)
+                self.setUp_run()
+                FakeGitHub.routes[f"{R}/commits/{MASTER}"][key] = None
+                self.assertEqual(self.apply_approval(), 0, self.last_output)
+
+    def test_apply_attempt_must_be_an_integer(self):
+        for value in (True, 1.0, "1"):
+            with self.subTest(value=value):
+                FakeGitHub.routes[f"{R}/actions/runs/{RUN}"]["run_attempt"] = value
+                self.assertEqual(self.apply_approval(), 1)
 
     def test_missing_pr_author_identity_holds_the_apply(self):
         FakeGitHub.routes[f"{R}/commits/{MASTER}/pulls"] = [{"user": None}]
