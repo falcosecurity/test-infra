@@ -13,6 +13,8 @@ concurrency:
 
 jobs:
   changes:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -70,17 +72,22 @@ jobs:
               - '@(*([\s\S])[\r\n\u2028\u2029]*([\s\S]))'
 
   aws:
+    permissions:
+      contents: read
     needs: changes
     if: needs.changes.outputs.aws == 'true'
     uses: ./.github/workflows/ci-aws.yml
 
   oci:
+    permissions:
+      contents: read
     needs: changes
     if: needs.changes.outputs.oci == 'true'
     uses: ./.github/workflows/ci-oci.yml
 
   # Required branch-protection check: failures cannot become skips.
   manifests-validation:
+    permissions: {}
     needs: [changes, aws, oci]
     if: always()
     runs-on: ubuntu-24.04

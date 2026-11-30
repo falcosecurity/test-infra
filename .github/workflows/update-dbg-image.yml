@@ -21,6 +21,8 @@ concurrency:
 
 jobs:
   build:
+    permissions:
+      contents: read
     name: build-update-dbg-image
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04

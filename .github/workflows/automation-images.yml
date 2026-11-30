@@ -17,6 +17,8 @@ concurrency:
 
 jobs:
   changes:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -51,6 +53,8 @@ jobs:
               - '.github/workflows/automation-images.yml'
 
   build:
+    permissions:
+      contents: read
     needs: changes
     name: build-automation-image (${{ matrix.image }})
     if: github.event_name == 'pull_request' && needs.changes.outputs.images != '[]'
@@ -72,6 +76,7 @@ jobs:
           push: false
 
   automation-images-validation:
+    permissions: {}
     needs: [changes, build]
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-24.04

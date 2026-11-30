@@ -8,6 +8,8 @@ permissions:
 
 jobs:
   manifests:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -24,6 +26,8 @@ jobs:
         run: bash tools/ci/verify-manifests.sh aws
 
   jobs-checker:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -43,6 +47,8 @@ jobs:
           --config-job config/jobs/aws --config-prow config/prow/aws/config.yaml
 
   scan-terraform:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

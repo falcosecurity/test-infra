@@ -8,6 +8,8 @@ concurrency:
   queue: max
   cancel-in-progress: false
 
+permissions: {}
+
 jobs:
   deploy-argocd:
     if: github.repository == 'falcosecurity/test-infra' && github.ref == 'refs/heads/master'
@@ -17,8 +19,9 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout test-infra
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          persist-credentials: false
           ref: master
 
       - name: Configure AWS credentials
