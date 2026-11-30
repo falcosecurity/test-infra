@@ -11,6 +11,9 @@ fail() {
 helper="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/oci_plan.py"
 [[ "${GITHUB_REPOSITORY:-}" == falcosecurity/test-infra && "${GITHUB_REF:-}" == refs/heads/master &&
    "${GITHUB_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || fail 'OCI Terraform runs only from upstream master.'
+# One attempt per run: approvals and plans belong to that attempt only.
+[[ "${GITHUB_RUN_ATTEMPT:-}" == 1 ]] \
+  || fail 'Re-runs are not supported; dispatch a new operation=plan or operation=deploy.'
 
 check_deployment() {
   [[ -z "${PR_NUMBER:-}" && -z "${REVIEWED_SHA:-}" ]] \

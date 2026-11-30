@@ -9,6 +9,7 @@ on:
   workflow_call:
 
 permissions: {}
+cache-mode: none
 
 jobs:
   terraform:
@@ -50,7 +51,9 @@ jobs:
         run: |
           shellcheck tools/ci/oci-plan-bundle.sh tools/ci/oci-session.sh \
             tools/ci/preflight-terraform-oci.sh tools/ci/validate-terraform-oci.sh
-      - name: Install the pinned plan encryption tool
-        run: bash tools/ci/oci-plan-bundle.sh install
+      - name: Install the pinned age tools for the tests
+        run: bash tools/ci/oci-plan-bundle.sh install --with-keygen
       - name: Test the OCI helpers against a fake API
+        env:
+          OCI_HELPER_TESTS_REQUIRED: 'true'
         run: python3 -B -m unittest discover -s tools/ci/tests -p 'test_oci_*.py' -v

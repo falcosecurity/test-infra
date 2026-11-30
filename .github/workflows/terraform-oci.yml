@@ -39,6 +39,7 @@ on:
         type: string
 
 permissions: {}
+cache-mode: none
 
 concurrency:
   group: oci-platform-terraform-${{ inputs.operation == 'plan' && format('pr-{0}', inputs.pull_request) || 'master' }}
@@ -254,7 +255,8 @@ jobs:
             --pr "$PR_NUMBER" --head "$HEAD_SHA" --base "$BASE_SHA" \
             --merge "$MERGE_SHA" --tree "$MERGE_TREE" \
             --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
-            --workflow-sha "$TRUSTED_REF" --out "$RUNNER_TEMP/oci-plan-receipt/receipt.json"
+            --workflow-sha "$TRUSTED_REF" --actor "$GITHUB_TRIGGERING_ACTOR" \
+            --out "$RUNNER_TEMP/oci-plan-receipt/receipt.json"
       - name: Upload the receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -269,6 +271,59 @@ jobs:
         run: |
           python3 -I -B tools/ci/oci_plan.py comment --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" \
             --server-url "$GITHUB_SERVER_URL" --receipt "$RUNNER_TEMP/oci-plan-receipt/receipt.json"
+
+  # A new plan run supersedes earlier plan evidence for the PR: re-run any
+  # oci-plan-admission result that no longer matches, at start and at end.
+  admission-hold:
+    name: Refresh the PR admission (start)
+    if: github.repository == 'falcosecurity/test-infra' && github.ref == 'refs/heads/master' && inputs.operation == 'plan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # re-run stale oci-plan-admission jobs
+      checks: read # read the oci-plan-admission results of the PR head
+      contents: read # master ref, OWNERS and trees of the merge commit
+      pull-requests: read # the PR and its reviews
+    steps:
+      - name: Checkout the trusted admission check
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: tools/ci/oci_plan.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Re-run stale admission results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pull_request }}
+        run: python3 -I -B tools/ci/oci_plan.py refresh --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
+
+  admission-refresh:
+    name: Refresh the PR admission (end)
+    needs: [preflight, plan, receipt]
+    if: >-
+      always() && github.repository == 'falcosecurity/test-infra' &&
+      github.ref == 'refs/heads/master' && inputs.operation == 'plan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: write # re-run stale oci-plan-admission jobs
+      checks: read # read the oci-plan-admission results of the PR head
+      contents: read # master ref, OWNERS and trees of the merge commit
+      pull-requests: read # the PR and its reviews
+    steps:
+      - name: Checkout the trusted admission check
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: tools/ci/oci_plan.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Re-run stale admission results
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ inputs.pull_request }}
+        run: python3 -I -B tools/ci/oci_plan.py refresh --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
 
   # Production plan of the exact triggering master revision.
   production-plan:
@@ -466,7 +521,7 @@ jobs:
           TRUSTED_REF: ${{ needs.preflight.outputs.trusted_ref }}
         run: |
           python3 -I -B ci/tools/ci/oci_plan.py apply-approval --repo "$GITHUB_REPOSITORY" \
-            --run-id "$GITHUB_RUN_ID" --sha "$TRUSTED_REF" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --sha "$TRUSTED_REF" \
             --actor "$GITHUB_ACTOR" --actor "$GITHUB_TRIGGERING_ACTOR"
       - name: Recheck master and the environments before authentication
         working-directory: ${{ github.workspace }}
@@ -519,7 +574,13 @@ jobs:
           bash "$OCI_SESSION_HELPER" run statepull terraform state pull
           bash "$OCI_PLAN_BUNDLE" check-state "$OCI_SESSION_DIR/statepull.log" "$STATE_LINEAGE" "$STATE_SERIAL"
       - name: Apply the reviewed saved plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OPERATION: ${{ inputs.operation }}
         run: |
+          # Last checks immediately before apply: current master, environments, expiry.
+          bash "$GITHUB_WORKSPACE/ci/tools/ci/preflight-terraform-oci.sh" recheck
+          bash "$OCI_PLAN_BUNDLE" check-expiry
           bash "$OCI_SESSION_HELPER" run apply terraform apply -input=false \
             -json -lock-timeout=5m -parallelism=1 "$OCI_PLAN_DIR/plan"
       - name: Clean up OCI credentials and private Terraform files

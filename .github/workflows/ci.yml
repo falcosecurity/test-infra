@@ -48,7 +48,7 @@ jobs:
             oci:
               - 'config/{applications,clusters,jobs,prow}/oci/**'
               - 'config/org.yaml'
-              - '.github/workflows/{ci-oci,terraform-oci,terraform-oci-validate,prow-autobump,cluster-maintenance}.yml'
+              - '.github/workflows/{ci-oci,oci-plan-admission-reconcile,terraform-oci,terraform-oci-validate,prow-autobump,cluster-maintenance}.yml'
               - '.github/renovate.json'
               - 'tools/deploy_argocd_oci.sh'
               - 'tools/ci/{oci-plan-bundle,oci-session,preflight-terraform-oci,prow-version,sync-prow-release,validate-terraform-oci,verify-prow}.sh'

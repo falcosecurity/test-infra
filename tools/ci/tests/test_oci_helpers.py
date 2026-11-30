@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offline tests for the OCI shell helpers with a fake GitHub API.
 
-The bundle tests need the pinned age binary (OCI_AGE, as installed by
-`oci-plan-bundle.sh install`) and jq; they are skipped when either is absent.
+The bundle tests need the pinned age tools (OCI_AGE and OCI_AGE_KEYGEN, as
+installed by `oci-plan-bundle.sh install --with-keygen`) and jq. Locally they
+are skipped when absent; with OCI_HELPER_TESTS_REQUIRED set (CI) a missing
+tool is a failure.
 """
 
 import http.server
@@ -24,7 +26,17 @@ PREFLIGHT = os.path.join(CI, "preflight-terraform-oci.sh")
 BUNDLE = os.path.join(CI, "oci-plan-bundle.sh")
 WORKFLOW_REF = "falcosecurity/test-infra/.github/workflows/terraform-oci.yml@refs/heads/master"
 AGE = os.environ.get("OCI_AGE") or shutil.which("age")
+KEYGEN = os.environ.get("OCI_AGE_KEYGEN") or shutil.which("age-keygen")
 HAVE_JQ = shutil.which("jq") is not None
+REQUIRED = os.environ.get("OCI_HELPER_TESTS_REQUIRED") == "true"
+
+
+def requires(available, reason):
+    """Skip locally, fail in CI."""
+    if available or not REQUIRED:
+        return unittest.skipUnless(available, reason)
+    return lambda cls: type(cls.__name__, (unittest.TestCase,), {
+        "test_required_tools": lambda self: self.fail(f"{reason} (OCI_HELPER_TESTS_REQUIRED)")})
 
 
 def run(script, args, env, cwd=None):
@@ -86,7 +98,7 @@ class SessionGuardTest(unittest.TestCase):
                 self.assertIn("upstream master workflow", out)
 
 
-@unittest.skipUnless(HAVE_JQ, "jq is required")
+@requires(HAVE_JQ, "jq is required")
 class PreflightTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -123,13 +135,16 @@ class PreflightTest(unittest.TestCase):
             "PATH": os.environ["PATH"], "GH_TOKEN": "fake-token",
             "GITHUB_API_URL": f"http://127.0.0.1:{self.server.server_port}",
             "GITHUB_REPOSITORY": "falcosecurity/test-infra", "GITHUB_REF": "refs/heads/master",
-            "GITHUB_SHA": self.sha, "GITHUB_OUTPUT": self.output,
+            "GITHUB_SHA": self.sha, "GITHUB_OUTPUT": self.output, "GITHUB_RUN_ATTEMPT": "1",
             "GITHUB_TRIGGERING_ACTOR": "maintainer2",
             "OCI_OIDC_DOMAIN_URL": "https://idcs-x.identity.oraclecloud.com",
             "OCI_OIDC_CLIENT_ID": "client", "OCI_TENANCY_OCID": "ocid1.tenancy.oc1..aaaa",
             "STATE_BACKEND": json.dumps({"bucket": "b", "key": "k", "namespace": "n",
                                          "region": "eu-frankfurt-1"}),
         }
+
+    def merge_tree(self):
+        return fake.FakeGitHub.routes[f"{fake.R}/git/commits/{fake.MERGE}"]["tree"]["sha"]
 
     def preflight(self, *args, **overrides):
         env = dict(self.env, **overrides)
@@ -171,12 +186,12 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(code, 0, out)
         outputs = self.outputs()
         self.assertEqual((outputs["operation"], outputs["merge_sha"], outputs["merge_tree"]),
-                         ("plan", fake.MERGE, fake.TREE))
+                         ("plan", fake.MERGE, self.merge_tree()))
 
     def test_plan_recheck_ignores_the_working_tree(self):
         env = dict(GITHUB_EVENT_NAME="workflow_dispatch", OPERATION="plan", PR_NUMBER="7",
                    REVIEWED_SHA=fake.HEAD, BASE_SHA=self.sha, MERGE_SHA=fake.MERGE,
-                   MERGE_TREE=fake.TREE)
+                   MERGE_TREE=self.merge_tree())
         os.remove(os.path.join(self.repo, "config/clusters/oci/.terraform-version"))
         code, out = self.preflight("recheck", **env)
         self.assertEqual(code, 0, out)
@@ -190,13 +205,20 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("not the triggering revision", out)
 
+    def test_reruns_are_refused(self):
+        for args in ((), ("recheck",)):
+            with self.subTest(args=args):
+                code, out = self.preflight(*args, GITHUB_EVENT_NAME="push", GITHUB_RUN_ATTEMPT="2")
+                self.assertEqual(code, 1)
+                self.assertIn("Re-runs are not supported", out)
+
     def test_missing_prerequisite(self):
         code, out = self.preflight(GITHUB_EVENT_NAME="push", STATE_BACKEND=None)
         self.assertEqual(code, 1)
         self.assertIn("STATE_BACKEND", out)
 
 
-@unittest.skipUnless(HAVE_JQ and AGE, "jq and age are required")
+@requires(HAVE_JQ and AGE and KEYGEN, "jq, age and age-keygen are required")
 class BundleTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
@@ -213,7 +235,7 @@ class BundleTest(unittest.TestCase):
         self.lock = os.path.join(self.tmp, "lock.hcl")
         with open(self.lock, "w") as handle:
             handle.write("provider lock\n")
-        keygen = shutil.which("age-keygen") or os.path.join(os.path.dirname(AGE), "age-keygen")
+        keygen = KEYGEN
         self.keys = {}
         for name in ("apply", "reviewer", "other"):
             key = subprocess.run([keygen], capture_output=True, text=True, check=True).stdout
@@ -223,7 +245,7 @@ class BundleTest(unittest.TestCase):
         self.env = {
             "PATH": os.environ["PATH"], "RUNNER_TEMP": self.runner, "OCI_AGE": AGE,
             "OCI_SESSION_DIR": self.session, "GITHUB_REPOSITORY": "falcosecurity/test-infra",
-            "GITHUB_RUN_ID": "1000", "GITHUB_RUN_ATTEMPT": "1",
+            "GITHUB_RUN_ID": "35240681035", "GITHUB_RUN_ATTEMPT": "1",
             "GITHUB_OUTPUT": os.path.join(self.tmp, "output"),
             "GITHUB_STEP_SUMMARY": os.path.join(self.tmp, "summary"),
             "GITHUB_ENV": os.path.join(self.tmp, "env"),
@@ -269,6 +291,11 @@ class BundleTest(unittest.TestCase):
         with open(self.env["GITHUB_ENV"]) as handle:
             plan_dir = handle.read().strip().split("=", 1)[1]
         self.assertEqual(sorted(os.listdir(plan_dir)), ["metadata.json", "plan"])
+        code, out = self.bundle("check-expiry", OCI_PLAN_DIR=plan_dir)
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(plan_dir, "metadata.json")) as handle:
+            metadata = json.load(handle)
+        self.assertEqual((metadata["run_id"], metadata["run_attempt"]), ("35240681035", "1"))
         code, out = self.bundle("cleanup", OCI_PLAN_DIR=plan_dir)
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.exists(plan_dir))
@@ -291,7 +318,8 @@ class BundleTest(unittest.TestCase):
             "identity": dict(OCI_PLAN_IDENTITY=self.keys["other"][0]),
             "source": dict(SOURCE_SHA=fake.OLD),
             "terraform": dict(TF_VERSION="1.15.7"),
-            "run": dict(GITHUB_RUN_ID="1001"),
+            "run": dict(GITHUB_RUN_ID="35240681036"),
+            "attempt": dict(GITHUB_RUN_ATTEMPT="2"),
             "repository": dict(GITHUB_REPOSITORY="someone/test-infra"),
             "no identity": dict(OCI_PLAN_IDENTITY=""),
         }
@@ -318,6 +346,22 @@ class BundleTest(unittest.TestCase):
         outputs = self.outputs()
         time.sleep(1)
         code, out = self.open(outputs["path"], outputs["digest"])
+        self.assertEqual(code, 1)
+        self.assertIn("expired", out)
+
+    def test_expiry_is_checked_again_before_apply(self):
+        path, digest = self.seal()
+        code, out = self.open(path, digest)
+        self.assertEqual(code, 0, out)
+        with open(self.env["GITHUB_ENV"]) as handle:
+            plan_dir = handle.read().strip().split("=", 1)[1]
+        metadata_path = os.path.join(plan_dir, "metadata.json")
+        with open(metadata_path) as handle:
+            metadata = json.load(handle)
+        metadata["expires_at"] = int(time.time()) - 1
+        with open(metadata_path, "w") as handle:
+            json.dump(metadata, handle)
+        code, out = self.bundle("check-expiry", OCI_PLAN_DIR=plan_dir)
         self.assertEqual(code, 1)
         self.assertIn("expired", out)
 

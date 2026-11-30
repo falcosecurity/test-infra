@@ -15,26 +15,37 @@ See the [input example](terraform.tfvars.example) and
 
 Pull requests, including forks, get credential-free checks only:
 [`terraform-oci-validate.yml`](../../../.github/workflows/terraform-oci-validate.yml),
-called by CI, checks formatting and validates offline with the providers
-selected by the base lock file. A change to `.terraform-version`,
-`.terraform.lock.hcl`, a provider or a module needs maintainer review.
+called by CI, checks formatting and validates the root module's `*.tf` files
+offline with the providers selected by the base lock file. It holds for review
+any `.terraform-version` or `.terraform.lock.hcl` change, new provider or
+module, JSON configuration or non-regular configuration file. Toolchain and
+provider updates stay held until a separately reviewed update path exists.
 
 The privileged [`terraform-oci.yml`](../../../.github/workflows/terraform-oci.yml)
-runs master code only:
+runs its workflow and helpers from master. A PR plan evaluates the reviewed
+Terraform of the PR merge commit with the plan identity; a deployment plans and
+applies master itself. Each run has one attempt: dispatch a new operation
+instead of re-running.
 
 1. **PR plan.** Review the whole diff, including providers, modules, locks and
    helpers. An OWNERS approver other than the author approves the PR head, and
    an approver dispatches `operation=plan` with the PR number and the exact
    head SHA. Only open same-repository PRs to master are planned; promote a
    reviewed fork change to an upstream branch and open a new PR. The plan job
-   waits for the `oci-terraform-plan` approval, encrypts its output and the
+   waits for the `oci-terraform-plan` approval, encrypts its output, and the
    receipt job comments the run, attempt and encrypted plan digest.
 2. **Plan approval.** An OWNERS approver other than the author downloads the
    encrypted artifact, checks its digest, decrypts and inspects the plan, then
    approves the PR head with the `oci-plan-approved: run=... attempt=...
-   digest=sha256:...` line from the receipt and re-runs the
-   `oci-plan-admission` check. A new head, a master change, a newer plan run
-   or a rerun requires a new plan and approval. Bootstrap changes stay held.
+   digest=sha256:...` line from the receipt. The `oci-plan-admission` check
+   compares the PR merge tree with master and admits a platform change only
+   with an approval of a current plan; privileged workflow, helper, gate and
+   ownership changes need an independent current-head approval; bootstrap
+   changes stay held. A new head, a master change, a dismissed or withdrawn
+   approval, or a newer or re-run plan requires a new plan and approval.
+   [`oci-plan-admission-reconcile.yml`](../../../.github/workflows/oci-plan-admission-reconcile.yml)
+   and each plan run re-run any admission result that no longer matches the
+   evidence, including after a new approval.
 3. **Deployment.** A master push, or `operation=deploy` on master, plans that
    exact revision with the plan identity after the `oci-terraform-plan`
    approval. If it has changes, the apply job waits for an independent
@@ -52,10 +63,11 @@ tar -xOf plan.tar plan.txt | less
 ```
 
 Administrative prerequisites, checked by the workflow before every
-authentication:
+authentication and before apply:
 
-- `oci-terraform-plan` and `oci-terraform-apply` require reviewers, prevent
-  self-review, disallow administrator bypass and deploy only from `master`.
+- `oci-terraform-plan` and `oci-terraform-apply` have `test-infra-maintainers`
+  as their only required reviewer, prevent self-review, disallow administrator
+  bypass and deploy only from the `master` branch rule.
 - The `OCI_PLAN_RECIPIENTS` variable of `oci-terraform-plan` lists the age
   recipients of the plan reviewers and of the apply key.
 - The `OCI_PLAN_IDENTITY` secret of `oci-terraform-apply` holds the apply key.
