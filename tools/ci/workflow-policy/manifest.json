@@ -3290,34 +3290,6 @@
             }
           }
         },
-        ".github/workflows/oci-plan-admission-reconcile.yml": {
-          "cache": {
-            "$workflow": {
-              "schedule": "none",
-              "workflow_dispatch": "none"
-            }
-          },
-          "cache_opt_ins": {},
-          "events": [
-            "schedule",
-            "workflow_dispatch"
-          ],
-          "jobs": {
-            "reconcile": {
-              "actions": "write",
-              "checks": "read",
-              "contents": "read",
-              "pull-requests": "read"
-            }
-          },
-          "permissions": {},
-          "trigger_sha256": "9e13f8fe1b27fab5260e56ba25c6e8cd7c5bfce3c9e360ae86523344a10eada4",
-          "writes": {
-            "reconcile": {
-              "actions": "Re-run completed OCI admission checks when current review or plan evidence differs."
-            }
-          }
-        },
         ".github/workflows/prow-autobump.yml": {
           "cache": {
             "$workflow": {
@@ -3420,15 +3392,8 @@
             "workflow_dispatch"
           ],
           "jobs": {
-            "admission-hold": {
-              "actions": "write",
-              "checks": "read",
-              "contents": "read",
-              "pull-requests": "read"
-            },
-            "admission-refresh": {
-              "actions": "write",
-              "checks": "read",
+            "admit": {
+              "actions": "read",
               "contents": "read",
               "pull-requests": "read"
             },
@@ -3461,14 +3426,8 @@
             }
           },
           "permissions": {},
-          "trigger_sha256": "87c3f9d04c886f91704b8c6ab3ccc86ad8520ae225e885f1b4ac7cbb1bee7a23",
+          "trigger_sha256": "b84633074a4c621c6aa007cfeb4505282097efa0151be42b36e54198bd010bb5",
           "writes": {
-            "admission-hold": {
-              "actions": "Re-run the OCI admission check on master dispatch when a plan attempt changes current evidence."
-            },
-            "admission-refresh": {
-              "actions": "Re-run the OCI admission check on master dispatch when a plan attempt changes current evidence."
-            },
             "apply": {
               "id-token": "Federate to the OCI apply identity after independent approval."
             },
