@@ -34,8 +34,9 @@ instead of re-running.
    reviewed fork change to an upstream branch and open a new PR. The plan job
    waits for the `oci-terraform-plan` approval. Plan output never leaves the
    job: only a value-free summary is published, listing changed resources
-   with their instance keys redacted, the action and the instance counts. The
-   receipt job comments that summary and its digest.
+   by their logical Terraform addresses, with instance keys redacted. The
+   summary lists create, update, delete, and replace actions and instance
+   counts. The receipt job comments that summary and its digest.
 2. **Admission.** An OWNERS approver other than the author and the dispatcher
    reviews the change and the summary, then approves the run's
    `oci-plan-admission` deployment and re-runs the PR's `oci-plan-admission`
@@ -57,7 +58,9 @@ instead of re-running.
    changes, the apply job waits for an independent `oci-terraform-apply`
    approval of that summary, then re-plans with the apply identity, refuses
    unless the fresh summary is identical, rechecks master and applies its own
-   plan. No plan is carried between jobs.
+   plan. Resource attribute changes can produce the same summary. The
+   approval covers the listed addresses, actions, and counts. Terraform plan
+   and apply output stays on the runner for the job and is cleaned up there.
 
 Administrative prerequisites, checked by the workflow before every
 authentication and before apply: `oci-terraform-plan`, `oci-plan-admission`

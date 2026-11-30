@@ -3426,7 +3426,7 @@
             }
           },
           "permissions": {},
-          "trigger_sha256": "b84633074a4c621c6aa007cfeb4505282097efa0151be42b36e54198bd010bb5",
+          "trigger_sha256": "af2cc16fe68c420d2b670d4ae61d2b40f6028e338b134fcd1077ebdc66535473",
           "writes": {
             "apply": {
               "id-token": "Federate to the OCI apply identity after independent approval."

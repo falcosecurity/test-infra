@@ -56,12 +56,19 @@ RECEIPT_SCHEMA = "oci-plan-receipt/v1"
 PLAN_MEMBER = "summary.json"
 SUMMARY_SCHEMA = "oci-plan-summary/v1"
 SUMMARY_ACTIONS = {("create",): "create", ("update",): "update", ("delete",): "delete",
-                   ("delete", "create"): "replace", ("create", "delete"): "replace", ("forget",): "forget"}
+                   ("delete", "create"): "replace", ("create", "delete"): "replace"}
+SUMMARY_ACTION_NAMES = ("create", "update", "delete", "replace")
 SUMMARY_SKIPPED = {("no-op",), ("read",)}
 # An instance key ([0], ["name"]) may come from a data source; it is never published.
 INSTANCE_KEY_RE = re.compile(r'\[(?:"(?:[^"\\]|\\.)*"|[0-9]+)\]')
-TF_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_-]*$")
-MODULE_PATH_RE = re.compile(r"^module\.[A-Za-z_][A-Za-z0-9_-]*(\[…\])?(\.module\.[A-Za-z_][A-Za-z0-9_-]*(\[…\])?)*$")
+TF_NAME = r"[A-Za-z_][A-Za-z0-9_-]*"
+REDACTED_INSTANCE = r"(?:\[…\])?"
+MODULE_SEGMENT = rf"module\.{TF_NAME}{REDACTED_INSTANCE}"
+TF_NAME_RE = re.compile(TF_NAME)
+MODULE_PATH_RE = re.compile(rf"{MODULE_SEGMENT}(?:\.{MODULE_SEGMENT})*")
+SUMMARY_ADDRESS_RE = re.compile(
+    rf"(?:{MODULE_SEGMENT}\.)*(?:data\.)?{TF_NAME}\.{TF_NAME}{REDACTED_INSTANCE}(?: \(deposed\))?"
+)
 COMMENT_MARKER = "<!-- oci-plan-receipt -->"
 ACTIONS_BOT = ("github-actions[bot]", 41898282)
 MAX_DOWNLOAD = 256 * 1024 * 1024
@@ -909,13 +916,13 @@ def summarize_plan(plan):
         action = SUMMARY_ACTIONS.get(tuple(actions))
         mode, kind, name = change.get("mode"), change.get("type"), change.get("name")
         if action is None or mode not in ("managed", "data") or not all(
-                isinstance(v, str) and TF_NAME_RE.match(v) for v in (kind, name)):
-            raise Incomplete(f"Unrecognized resource change ({actions})")
+                isinstance(v, str) and TF_NAME_RE.fullmatch(v) for v in (kind, name)):
+            raise Incomplete("Unrecognized resource change")
         module = change.get("module_address")
         prefix = ""
         if module is not None:
             prefix = INSTANCE_KEY_RE.sub("[…]", module) if isinstance(module, str) else ""
-            if not MODULE_PATH_RE.match(prefix):
+            if not MODULE_PATH_RE.fullmatch(prefix):
                 raise Incomplete("Unrecognized module address")
             prefix += "."
         address = prefix + ("data." if mode == "data" else "") + f"{kind}.{name}"
@@ -924,7 +931,7 @@ def summarize_plan(plan):
         if "deposed" in change:
             address += " (deposed)"
         rows[(address, action)] = rows.get((address, action), 0) + 1
-    counts = {action: 0 for action in ("create", "update", "delete", "replace", "forget")}
+    counts = dict.fromkeys(SUMMARY_ACTION_NAMES, 0)
     resources = []
     for (address, action), instances in sorted(rows.items()):
         counts[action] += instances
@@ -945,13 +952,35 @@ def summary_markdown(summary):
 
 
 def read_summary(data):
-    """Parse a published summary and check it is canonical."""
+    """Accept only canonical summaries with the public address and action schema."""
     try:
         summary = json.loads(data)
     except ValueError:
         raise Incomplete("The plan summary is unreadable") from None
     summary = need_dict(summary, "plan summary")
-    if summary.get("schema") != SUMMARY_SCHEMA or summary_bytes(summary) != data:
+    if summary.keys() != {"schema", "counts", "resources"} or summary["schema"] != SUMMARY_SCHEMA:
+        raise Incomplete("The plan summary is not canonical")
+    counts = need_dict(summary["counts"], "plan summary counts")
+    if counts.keys() != set(SUMMARY_ACTION_NAMES) or any(type(value) is not int for value in counts.values()):
+        raise Incomplete("The plan summary has invalid action counts")
+    if not isinstance(summary["resources"], list):
+        raise Incomplete("The plan summary has no resource list")
+    totals = dict.fromkeys(SUMMARY_ACTION_NAMES, 0)
+    previous = ("", "")
+    for row in summary["resources"]:
+        row = need_dict(row, "plan summary resource")
+        if row.keys() != {"address", "action", "instances"}:
+            raise Incomplete("The plan summary resource has extra or missing fields")
+        address, action, instances = row["address"], row["action"], row["instances"]
+        if (not isinstance(address, str) or not SUMMARY_ADDRESS_RE.fullmatch(address)
+                or not isinstance(action, str) or action not in totals
+                or type(instances) is not int or instances < 1 or (address, action) <= previous):
+            raise Incomplete("The plan summary has an invalid resource entry")
+        totals[action] += instances
+        previous = (address, action)
+    if totals != counts:
+        raise Incomplete("The plan summary action counts do not match its resources")
+    if summary_bytes(summary) != data:
         raise Incomplete("The plan summary is not canonical")
     return summary
 

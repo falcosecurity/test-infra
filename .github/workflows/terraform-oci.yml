@@ -222,7 +222,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      actions: read # this run's encrypted plan artifact and environment settings
+      actions: read # this run's value-free summary artifact and environment settings
       contents: read # trusted checkout, master ref, OWNERS and merge commit
       pull-requests: write # publish the fixed receipt comment
     steps:
@@ -428,7 +428,7 @@ jobs:
     environment: oci-terraform-apply
     timeout-minutes: 90
     permissions:
-      actions: read # deployment approvals, environments and the plan artifact
+      actions: read # deployment approvals and environment settings
       contents: read # trusted checkouts, master ref, OWNERS and commit authors
       id-token: write # GitHub OIDC token for the apply identity
       pull-requests: read # PRs associated with the deployed commit
