@@ -21,8 +21,10 @@ check_deployment() {
   python3 -I -B "$helper" deploy-check --repo "$GITHUB_REPOSITORY" --trusted-sha "$GITHUB_SHA"
 }
 
-check_plan() {
-  python3 -I -B "$helper" dispatch-check --repo "$GITHUB_REPOSITORY" \
+check_request() {
+  local op=$1
+  shift
+  python3 -I -B "$helper" dispatch-check --repo "$GITHUB_REPOSITORY" --operation "$op" \
     --pr "${PR_NUMBER:-}" --head "${REVIEWED_SHA:-}" \
     --trusted-sha "$GITHUB_SHA" --actor "${GITHUB_TRIGGERING_ACTOR:-}" "$@"
 }
@@ -31,7 +33,8 @@ operation() {
   case "${GITHUB_EVENT_NAME:-}:${OPERATION:-}" in
     push:|workflow_dispatch:deploy) echo deploy ;;
     workflow_dispatch:plan) echo plan ;;
-    *) fail 'OCI Terraform accepts a master push, operation=deploy or a reviewed operation=plan only.' ;;
+    workflow_dispatch:approve) echo approve ;;
+    *) fail 'OCI Terraform accepts a master push, operation=deploy, or a reviewed operation=plan or approve only.' ;;
   esac
 }
 
@@ -41,7 +44,7 @@ if [[ "${1:-}" == recheck ]]; then
   op=$(operation)
   case "$op" in
     deploy) check_deployment ;;
-    plan) check_plan --base "${BASE_SHA:-}" --merge "${MERGE_SHA:-}" --tree "${MERGE_TREE:-}" ;;
+    plan|approve) check_request "$op" --base "${BASE_SHA:-}" --merge "${MERGE_SHA:-}" --tree "${MERGE_TREE:-}" ;;
   esac
   exit 0
 fi
@@ -65,6 +68,6 @@ jq -e 'type == "object" and (keys == ["bucket","key","namespace","region"])
 op=$(operation)
 case "$op" in
   deploy) check_deployment ;;
-  plan) check_plan ;;
+  plan|approve) check_request "$op" ;;
 esac
 printf 'operation=%s\nterraform=%s\ntrusted_ref=%s\n' "$op" "$version" "$trusted_ref" >> "${GITHUB_OUTPUT:?}"

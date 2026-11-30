@@ -1,12 +1,14 @@
 name: Terraform OCI
 run-name: >-
-  ${{ github.event_name == 'workflow_dispatch' && inputs.operation == 'plan'
-  && format('OCI plan PR #{0} at {1}', inputs.pull_request, inputs.head_sha)
+  ${{ github.event_name == 'workflow_dispatch' && (inputs.operation == 'plan' || inputs.operation == 'approve')
+  && format('OCI {0} PR #{1} at {2}', inputs.operation, inputs.pull_request, inputs.head_sha)
   || format('OCI deploy {0}', github.sha) }}
 
 # Pull requests get credential-free checks in terraform-oci-validate.yml.
-# This privileged workflow runs only trusted master code: a reviewed PR plan on
-# manual dispatch, and an approved production plan before every apply.
+# The workflow and helpers run from master: a reviewed PR plan (or, for
+# privileged changes without a plan, an approval request) on manual dispatch,
+# whose oci-plan-admission deployment approval admits the PR, and an
+# approved production plan before every apply.
 on:
   push:
     branches: [master]
@@ -22,19 +24,20 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Plan a reviewed same-repository PR, or deploy current master
+        description: Plan a reviewed same-repository PR, request admission of a privileged change, or deploy master
         required: true
         default: plan
         type: choice
         options:
           - plan
+          - approve
           - deploy
       pull_request:
-        description: PR number (plan only)
+        description: PR number (plan and approve only)
         required: false
         type: string
       head_sha:
-        description: Exact reviewed PR head SHA (plan only)
+        description: Exact reviewed PR head SHA (plan and approve only)
         required: false
         type: string
 
@@ -42,8 +45,8 @@ permissions: {}
 cache-mode: none
 
 concurrency:
-  group: oci-platform-terraform-${{ inputs.operation == 'plan' && format('pr-{0}', inputs.pull_request) || 'master' }}
-  cancel-in-progress: ${{ inputs.operation == 'plan' }}
+  group: oci-platform-terraform-${{ (inputs.operation == 'plan' || inputs.operation == 'approve') && format('pr-{0}', inputs.pull_request) || 'master' }}
+  cancel-in-progress: ${{ inputs.operation == 'plan' || inputs.operation == 'approve' }}
 
 jobs:
   preflight:
@@ -225,7 +228,10 @@ jobs:
   receipt:
     name: Receipt
     needs: [preflight, plan]
-    if: needs.preflight.outputs.operation == 'plan' && needs.plan.result == 'success'
+    if: >-
+      always() && !cancelled() && needs.preflight.result == 'success' &&
+      (needs.preflight.outputs.operation == 'approve' ||
+       needs.preflight.outputs.operation == 'plan' && needs.plan.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -249,9 +255,10 @@ jobs:
           MERGE_SHA: ${{ needs.preflight.outputs.merge_sha }}
           MERGE_TREE: ${{ needs.preflight.outputs.merge_tree }}
           TRUSTED_REF: ${{ needs.preflight.outputs.trusted_ref }}
+          OPERATION: ${{ needs.preflight.outputs.operation }}
         run: |
           mkdir "$RUNNER_TEMP/oci-plan-receipt"
-          python3 -I -B tools/ci/oci_plan.py receipt --repo "$GITHUB_REPOSITORY" \
+          python3 -I -B tools/ci/oci_plan.py receipt --repo "$GITHUB_REPOSITORY" --kind "$OPERATION" \
             --pr "$PR_NUMBER" --head "$HEAD_SHA" --base "$BASE_SHA" \
             --merge "$MERGE_SHA" --tree "$MERGE_TREE" \
             --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
@@ -272,58 +279,43 @@ jobs:
           python3 -I -B tools/ci/oci_plan.py comment --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" \
             --server-url "$GITHUB_SERVER_URL" --receipt "$RUNNER_TEMP/oci-plan-receipt/receipt.json"
 
-  # A new plan run supersedes earlier plan evidence for the PR: re-run any
-  # oci-plan-admission result that no longer matches, at start and at end.
-  admission-hold:
-    name: Refresh the PR admission (start)
-    if: github.repository == 'falcosecurity/test-infra' && github.ref == 'refs/heads/master' && inputs.operation == 'plan'
+  # The admission decision. After inspecting the plan, an OWNERS approver other
+  # than the author and the dispatcher approves this deployment. The run's
+  # review history is the immutable evidence oci-plan-admission reads.
+  admit:
+    name: Admit PR #${{ needs.preflight.outputs.pr }} (${{ needs.preflight.outputs.head_sha }})
+    needs: [preflight, receipt]
     runs-on: ubuntu-24.04
+    environment: oci-plan-admission
     timeout-minutes: 10
     permissions:
-      actions: write # re-run stale oci-plan-admission jobs
-      checks: read # read the oci-plan-admission results of the PR head
-      contents: read # master ref, OWNERS and trees of the merge commit
+      actions: read # this run's receipt and plan artifacts and environment settings
+      contents: read # trusted checkout, master ref, OWNERS and merge commit
       pull-requests: read # the PR and its reviews
     steps:
       - name: Checkout the trusted admission check
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.preflight.outputs.trusted_ref }}
           sparse-checkout: tools/ci/oci_plan.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Re-run stale admission results
+      - name: Recheck that the approved request is still current
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pull_request }}
-        run: python3 -I -B tools/ci/oci_plan.py refresh --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
-
-  admission-refresh:
-    name: Refresh the PR admission (end)
-    needs: [preflight, plan, receipt]
-    if: >-
-      always() && github.repository == 'falcosecurity/test-infra' &&
-      github.ref == 'refs/heads/master' && inputs.operation == 'plan'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      actions: write # re-run stale oci-plan-admission jobs
-      checks: read # read the oci-plan-admission results of the PR head
-      contents: read # master ref, OWNERS and trees of the merge commit
-      pull-requests: read # the PR and its reviews
-    steps:
-      - name: Checkout the trusted admission check
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          ref: ${{ github.sha }}
-          sparse-checkout: tools/ci/oci_plan.py
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - name: Re-run stale admission results
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ inputs.pull_request }}
-        run: python3 -I -B tools/ci/oci_plan.py refresh --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER"
+          OPERATION: ${{ needs.preflight.outputs.operation }}
+          PR_NUMBER: ${{ needs.preflight.outputs.pr }}
+          HEAD_SHA: ${{ needs.preflight.outputs.head_sha }}
+          BASE_SHA: ${{ needs.preflight.outputs.base_sha }}
+          MERGE_SHA: ${{ needs.preflight.outputs.merge_sha }}
+          MERGE_TREE: ${{ needs.preflight.outputs.merge_tree }}
+          TRUSTED_REF: ${{ needs.preflight.outputs.trusted_ref }}
+        run: |
+          python3 -I -B tools/ci/oci_plan.py admit-check --repo "$GITHUB_REPOSITORY" --kind "$OPERATION" \
+            --pr "$PR_NUMBER" --head "$HEAD_SHA" --base "$BASE_SHA" \
+            --merge "$MERGE_SHA" --tree "$MERGE_TREE" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow-sha "$TRUSTED_REF" --actor "$GITHUB_TRIGGERING_ACTOR"
 
   # Production plan of the exact triggering master revision.
   production-plan:

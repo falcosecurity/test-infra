@@ -188,6 +188,12 @@ class PreflightTest(unittest.TestCase):
         self.assertEqual((outputs["operation"], outputs["merge_sha"], outputs["merge_tree"]),
                          ("plan", fake.MERGE, self.merge_tree()))
 
+    def test_approve_dispatch(self):
+        code, out = self.preflight(GITHUB_EVENT_NAME="workflow_dispatch", OPERATION="approve",
+                                   PR_NUMBER="7", REVIEWED_SHA=fake.HEAD)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.outputs()["operation"], "approve")
+
     def test_plan_recheck_ignores_the_working_tree(self):
         env = dict(GITHUB_EVENT_NAME="workflow_dispatch", OPERATION="plan", PR_NUMBER="7",
                    REVIEWED_SHA=fake.HEAD, BASE_SHA=self.sha, MERGE_SHA=fake.MERGE,
