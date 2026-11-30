@@ -3290,6 +3290,34 @@
             }
           }
         },
+        ".github/workflows/oci-plan-admission-reconcile.yml": {
+          "cache": {
+            "$workflow": {
+              "schedule": "none",
+              "workflow_dispatch": "none"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "schedule",
+            "workflow_dispatch"
+          ],
+          "jobs": {
+            "reconcile": {
+              "actions": "write",
+              "checks": "read",
+              "contents": "read",
+              "pull-requests": "read"
+            }
+          },
+          "permissions": {},
+          "trigger_sha256": "9e13f8fe1b27fab5260e56ba25c6e8cd7c5bfce3c9e360ae86523344a10eada4",
+          "writes": {
+            "reconcile": {
+              "actions": "Re-run completed OCI admission checks when current review or plan evidence differs."
+            }
+          }
+        },
         ".github/workflows/prow-autobump.yml": {
           "cache": {
             "$workflow": {
@@ -3361,7 +3389,7 @@
         ".github/workflows/terraform-oci-validate.yml": {
           "cache": {
             "$workflow": {
-              "workflow_call": "read"
+              "workflow_call": "none"
             }
           },
           "cache_opt_ins": {},
@@ -3382,8 +3410,8 @@
         ".github/workflows/terraform-oci.yml": {
           "cache": {
             "$workflow": {
-              "push": "write",
-              "workflow_dispatch": "write"
+              "push": "none",
+              "workflow_dispatch": "none"
             }
           },
           "cache_opt_ins": {},
@@ -3392,6 +3420,18 @@
             "workflow_dispatch"
           ],
           "jobs": {
+            "admission-hold": {
+              "actions": "write",
+              "checks": "read",
+              "contents": "read",
+              "pull-requests": "read"
+            },
+            "admission-refresh": {
+              "actions": "write",
+              "checks": "read",
+              "contents": "read",
+              "pull-requests": "read"
+            },
             "apply": {
               "actions": "read",
               "contents": "read",
@@ -3423,6 +3463,12 @@
           "permissions": {},
           "trigger_sha256": "87c3f9d04c886f91704b8c6ab3ccc86ad8520ae225e885f1b4ac7cbb1bee7a23",
           "writes": {
+            "admission-hold": {
+              "actions": "Re-run the OCI admission check on master dispatch when a plan attempt changes current evidence."
+            },
+            "admission-refresh": {
+              "actions": "Re-run the OCI admission check on master dispatch when a plan attempt changes current evidence."
+            },
             "apply": {
               "id-token": "Federate to the OCI apply identity after independent approval."
             },
