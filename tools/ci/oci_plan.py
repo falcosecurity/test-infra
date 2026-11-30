@@ -567,12 +567,32 @@ class Decision:
         self.admitted, self.scope, self.reason = admitted, scope, reason
 
 
+def need_login(user, what):
+    """A present, well-formed GitHub login, lower-cased; missing identity holds the PR."""
+    login = (user or {}).get("login") if isinstance(user, dict) else None
+    if not isinstance(login, str) or not LOGIN_RE.match(login):
+        raise Incomplete(f"Missing or invalid {what} identity")
+    return login.lower()
+
+
 def request_runs(gh, repo, pr_number, head):
     """Completed-or-not dispatch requests for this PR head, newest first (bounded)."""
     titles = {run_title(kind, pr_number, head) for kind in REQUEST_KINDS}
     runs = gh.paginate(f"/repos/{repo}/actions/workflows/terraform-oci.yml/runs",
                        {"event": "workflow_dispatch", "branch": BRANCH}, key="workflow_runs", limit=10)
     return [r for r in runs if r.get("display_title") in titles][:MAX_REQUESTS]
+
+
+def decisive_run(gh, repo, pr_number, head, scope):
+    """The newest request that could admit the change: plans for platform changes."""
+    kinds = ("plan",) if scope == "platform" else REQUEST_KINDS
+    titles = {run_title(kind, pr_number, head) for kind in kinds}
+    runs = [r for r in request_runs(gh, repo, pr_number, head) if r.get("display_title") in titles]
+    if not runs:
+        return None
+    for run in runs:
+        need(str(run.get("id")), RUN_ID_RE, "run ID")
+    return max(runs, key=lambda r: int(r["id"]))
 
 
 def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_plan):
@@ -607,12 +627,11 @@ def admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, need_p
     if not isinstance(approvals, list):
         raise Incomplete(f"Cannot read the approvals of run {run_id}")
     relevant = [a for a in approvals if any(e.get("name") == ADMISSION_ENVIRONMENT for e in a.get("environments") or [])]
-    excluded = {(pr.get("user") or {}).get("login", "").lower(),
-                ((run.get("triggering_actor") or {}).get("login") or "").lower()}
+    excluded = {need_login(pr.get("user"), "PR author"), need_login(run.get("triggering_actor"), "run dispatcher")}
     if not relevant or any(a.get("state") != "approved" for a in relevant):
         raise Refused(f"Run {run_id} has no {ADMISSION_ENVIRONMENT} approval, or a rejection")
-    logins = {((a.get("user") or {}).get("login") or "").lower() for a in relevant}
-    if not logins or not logins <= approvers or logins & excluded:
+    logins = {need_login(a.get("user"), "admission approver") for a in relevant}
+    if not logins <= approvers or logins & excluded:
         raise Refused(f"Run {run_id} was not approved by an independent OWNERS approver")
     return run_id, kind, digest, sorted(logins)
 
@@ -629,13 +648,16 @@ def classify_merge(checks, master_tree, merge_tree):
 
 
 def evaluate(gh, checks, pr_number, head):
-    """Decide admission for a PR head from current tuple and immutable approval evidence.
+    """Decide admission for a PR head when this check evaluates.
 
-    An admitting approval is a deployment approval of the oci-plan-admission
-    environment in a successful request run whose receipt matches the current
-    head, base and merge tree. Run approvals cannot be withdrawn; the head and
-    base re-trigger this check. A maintainer stops a merge natively instead,
-    with a changes-requested review or a Prow hold, both evaluated at merge.
+    The newest request run for the head that could admit the change decides:
+    it must be a successful first-attempt run whose receipt matches the
+    current head, base and merge tree, with an oci-plan-admission deployment
+    approval by an independent OWNERS approver. Run approvals cannot be
+    withdrawn; head and base changes re-trigger this check. Missing or
+    unreadable evidence holds the PR at evaluation time; an earlier result is
+    not re-evaluated when artifacts expire or a newer request appears. To stop
+    a merge, a maintainer submits a blocking Request changes review.
     """
     pr = checks.pull(pr_number)
     if pr.get("base", {}).get("ref") != BRANCH:
@@ -657,21 +679,15 @@ def evaluate(gh, checks, pr_number, head):
         return Decision(False, "bootstrap", "Bootstrap/IAM changes are held until a separately authorized bootstrap plan path exists")
     scope = "platform" if "platform" in classes else "privileged"
     approvers = checks.approvers(master)
-    reasons, found = [], None
-    for run in request_runs(gh, checks.repo, pr_number, head):
-        try:
-            found = admitted_by(gh, checks, pr, head, master, merge_tree, approvers, run, scope == "platform")
-            break
-        except NotFound as err:
-            reasons.append(str(err))
-        except Refused as err:
-            reasons.append(str(err))
-    if not found:
-        what = "an approved plan" if scope == "platform" else "an approved plan or approval request"
-        detail = f" ({'; '.join(reasons)})" if reasons else ""
-        return Decision(False, scope, f"Waiting for {what} of this head: an OWNERS approver dispatches "
-                        f"operation={'plan' if scope == 'platform' else 'approve'}, and another approves its "
-                        f"{ADMISSION_ENVIRONMENT} deployment" + detail)
+    newest = decisive_run(gh, checks.repo, pr_number, head, scope)
+    waiting = (f"an OWNERS approver dispatches operation={'plan' if scope == 'platform' else 'approve'} for this "
+               f"head, and another approves its {ADMISSION_ENVIRONMENT} deployment")
+    if newest is None:
+        return Decision(False, scope, f"Waiting for an admitted request: {waiting}")
+    try:
+        found = admitted_by(gh, checks, pr, head, master, merge_tree, approvers, newest, scope == "platform")
+    except (Refused, NotFound) as err:
+        return Decision(False, scope, f"The newest request for this head does not admit it ({err}); {waiting}")
     run_id, kind, digest, logins = found
     # Read the moving parts again immediately before reporting success.
     again = checks.pull(pr_number, wait_mergeable=False)
@@ -679,6 +695,9 @@ def evaluate(gh, checks, pr_number, head):
             or again.get("head", {}).get("sha") != head or again.get("merge_commit_sha") != merge
             or again.get("base", {}).get("ref") != BRANCH):
         raise Refused("The PR or master changed during evaluation; it is re-evaluated")
+    latest = decisive_run(gh, checks.repo, pr_number, head, scope)
+    if latest is None or str(latest.get("id")) != run_id:
+        raise Refused("A newer request for this head appeared during evaluation")
     what = f"plan digest sha256:{digest}" if digest else "approval request"
     return Decision(True, scope, f"run {run_id} ({what}) approved by {', '.join(logins)}")
 
@@ -799,7 +818,7 @@ def cmd_comment(args, gh):
             f"An OWNERS approver other than the author and the dispatcher "
             f"{'inspects the plan, then ' if receipt.get('digest') else ''}approves the "
             f"`{ADMISSION_ENVIRONMENT}` deployment of that run and re-runs the `{ADMISSION}` check. "
-            "To stop a merge later, request changes or `/hold`.")
+            "The newest request for a head decides. To stop a merge, submit a blocking Request changes review.")
     comments = gh.paginate(f"/repos/{args.repo}/issues/{pr_number}/comments")
     own = [c for c in comments
            if (c.get("user") or {}).get("login") == ACTIONS_BOT[0]
@@ -844,9 +863,7 @@ def cmd_apply_approval(args, gh):
         if login and login != "web-flow":
             excluded.add(login.lower())
     for pull in gh.paginate(f"/repos/{args.repo}/commits/{sha}/pulls"):
-        login = (pull.get("user") or {}).get("login")
-        if login:
-            excluded.add(login.lower())
+        excluded.add(need_login(pull.get("user"), "PR author"))
     approvals = gh.get(f"/repos/{args.repo}/actions/runs/{run_id}/approvals")
     if not isinstance(approvals, list):
         raise Incomplete("Cannot read the deployment approvals")
@@ -856,7 +873,7 @@ def cmd_apply_approval(args, gh):
     if not approved or len(approved) != len(relevant):
         raise Refused("The production apply needs an approval and no rejection")
     for approval in approved:
-        login = (approval.get("user") or {}).get("login", "").lower()
+        login = need_login(approval.get("user"), "apply approver")
         if login not in approvers or login in excluded:
             raise Refused(f"Apply approver {login or '?'} is not an independent OWNERS approver")
     print("Production apply approved by an independent OWNERS approver.")
