@@ -943,9 +943,13 @@ def summary_bytes(summary):
     return (json.dumps(summary, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode()
 
 
+def describe_resource_counts(counts):
+    changes = ", ".join(f"{count} to {action}" for action, count in counts.items() if count)
+    return f"{changes}." if changes else "No resource creates, updates, deletes or replacements."
+
+
 def summary_markdown(summary):
-    counts = summary["counts"]
-    lines = [", ".join(f"{n} to {a}" for a, n in counts.items() if n) or "no changes", "",
+    lines = [describe_resource_counts(summary["counts"]), "",
              "| Resource (instance keys redacted) | Action | Instances |", "|---|---|---|"]
     lines += [f"| `{r['address']}` | {r['action']} | {r['instances']} |" for r in summary["resources"]]
     return "\n".join(lines)
@@ -1003,8 +1007,8 @@ def cmd_summarize(args, gh):
     if args.expect is not None and args.expect != digest:
         raise Refused(f"The fresh plan ({digest}) differs from the approved summary ({args.expect}); "
                       "start a new deployment")
-    counts = ", ".join(f"{n} {a}" for a, n in plan_summary["counts"].items() if n) or "no changes"
-    print(f"Plan summary {digest}: {counts}" + ("; matches the approved summary." if args.expect else "."))
+    match = " Matches the approved summary." if args.expect else ""
+    print(f"Plan summary {digest}. {describe_resource_counts(plan_summary['counts'])}{match}")
 
 
 def cmd_env_check(args, gh):

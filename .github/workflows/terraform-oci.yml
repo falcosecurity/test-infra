@@ -498,6 +498,17 @@ jobs:
           done
           bash "$OCI_SESSION_HELPER" run init terraform init -input=false \
             -lockfile=readonly -lock-timeout=5m -no-color "${backend_args[@]}"
+      - name: Verify the existing platform state
+        run: |
+          bash "$OCI_SESSION_HELPER" run state terraform state list
+          if ! grep -Fxq 'oci_containerengine_cluster.this' "$OCI_SESSION_DIR/state.log"; then
+            echo 'The backend does not contain the existing OKE platform; refusing a new or unrelated state.' >&2
+            exit 1
+          fi
+          if awk '/(^|\.)oci_identity_/ && !/(^|\.)data\.oci_identity_/ { found = 1 } END { exit !found }' "$OCI_SESSION_DIR/state.log"; then
+            echo 'IAM resources must be managed in the manual bootstrap state, not the platform state.' >&2
+            exit 1
+          fi
       - name: Re-plan with the apply identity
         id: plan
         run: |
