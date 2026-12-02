@@ -1269,7 +1269,7 @@
               "pull-requests": "read"
             }
           },
-          "metadata_sha256": "148cc72e6e85d3ba90348044f5c5fbfb16da728272a52bcb7ad798dcf28b6582",
+          "metadata_sha256": "129d4f952691623eeb9f527c5cd0772f528edd903c7b1e46bc0fe4b59d913de6",
           "permissions": {},
           "trigger_sha256": "515fd9dfdacd5cb50f9ae2e5d55431c399ea68e89685757b91964189fb5f3485",
           "writes": {
