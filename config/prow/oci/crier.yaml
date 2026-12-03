@@ -180,7 +180,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: crier
-          image: us-docker.pkg.dev/k8s-infra-prow/images/crier:v20260811-cafa49460@sha256:9dd8df36b816fc383e5004ccf4eca793240772d11ef5e2949f55a1275c48a355
+          image: us-docker.pkg.dev/k8s-infra-prow/images/crier:v20261203-fa643d884@sha256:ca72f06fe7505671e5d3cafca6f2496b912bf72a48bd7745a541cb3863f82c5e
           imagePullPolicy: IfNotPresent
           env:
             - name: AWS_REQUEST_CHECKSUM_CALCULATION

@@ -66,7 +66,7 @@ spec:
         fsGroup: 65532
       containers:
         - name: needs-rebase
-          image: us-docker.pkg.dev/k8s-infra-prow/images/needs-rebase:v20260811-cafa49460@sha256:68e65e169e75357b880f00f60e821021d80c4663eb624a4b7dec7dce98bb93be
+          image: us-docker.pkg.dev/k8s-infra-prow/images/needs-rebase:v20261203-fa643d884@sha256:59adaaad1a7e11f8c0b6cfaa56cd3df9e8a3d2b369f5ec02f5cfeef92d0894d4
           args:
             - --dry-run=false
             - --github-token-path=/etc/github/oauth
