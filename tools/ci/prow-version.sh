@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Shared OCI release pins for manifest and Prow configuration validation.
-prow_version=v20260811-cafa49460
-prow_commit=cafa494600840c6b58f9b765aa7133ca6e82bb48
-checkconfig_image="us-docker.pkg.dev/k8s-infra-prow/images/checkconfig:$prow_version@sha256:0ec431c5efcdee82117fa6d272497ed657fd2bce1b1620acd164e41212fde2f3"
+prow_version=v20261203-fa643d884
+prow_commit=fa643d884f728be7ff9b4bd1ac37d98599ad8035
+checkconfig_image="us-docker.pkg.dev/k8s-infra-prow/images/checkconfig:v20261203-fa643d884@sha256:cc0e566818fc191ffa8fb08e6c45b61c6c5587ef4f6e79d5e59e492a5e15d354"
 
 assert_prow_version() {
   local images image
