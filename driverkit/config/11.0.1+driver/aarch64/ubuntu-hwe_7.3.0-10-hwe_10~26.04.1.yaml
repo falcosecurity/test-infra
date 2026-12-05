@@ -1,0 +1,19 @@
+kernelversion: 10~26.04.1
+kernelrelease: 7.3.0-10-hwe
+target: ubuntu-hwe
+architecture: arm64
+output:
+    module: output/11.0.1+driver/aarch64/falco_ubuntu-hwe_7.3.0-10-hwe_10~26.04.1.ko
+kernelurls:
+    - http://archive.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-headers-7.3.0-10-generic-64k_7.3.0-10.10~26.04.1_arm64.deb
+    - http://archive.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-headers-7.3.0-10-generic_7.3.0-10.10~26.04.1_arm64.deb
+    - http://archive.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-hwe-7.3-headers-7.3.0-10_7.3.0-10.10~26.04.1_all.deb
+    - http://mirrors.edge.kernel.org/ubuntu/pool/main/l/linux-hwe-7.3/linux-headers-7.3.0-10-generic-64k_7.3.0-10.10~26.04.1_arm64.deb
+    - http://mirrors.edge.kernel.org/ubuntu/pool/main/l/linux-hwe-7.3/linux-headers-7.3.0-10-generic_7.3.0-10.10~26.04.1_arm64.deb
+    - http://mirrors.edge.kernel.org/ubuntu/pool/main/l/linux-hwe-7.3/linux-hwe-7.3-headers-7.3.0-10_7.3.0-10.10~26.04.1_all.deb
+    - http://ports.ubuntu.com/ubuntu-ports/pool/main/l/linux-hwe-7.3/linux-headers-7.3.0-10-generic-64k_7.3.0-10.10~26.04.1_arm64.deb
+    - http://ports.ubuntu.com/ubuntu-ports/pool/main/l/linux-hwe-7.3/linux-headers-7.3.0-10-generic_7.3.0-10.10~26.04.1_arm64.deb
+    - http://ports.ubuntu.com/ubuntu-ports/pool/main/l/linux-hwe-7.3/linux-hwe-7.3-headers-7.3.0-10_7.3.0-10.10~26.04.1_all.deb
+    - http://security.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-headers-7.3.0-10-generic-64k_7.3.0-10.10~26.04.1_arm64.deb
+    - http://security.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-headers-7.3.0-10-generic_7.3.0-10.10~26.04.1_arm64.deb
+    - http://security.ubuntu.com/ubuntu/pool/main/l/linux-hwe-7.3/linux-hwe-7.3-headers-7.3.0-10_7.3.0-10.10~26.04.1_all.deb
