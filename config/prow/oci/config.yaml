@@ -41,10 +41,10 @@ plank:
           name: github-clone-readonly
           key: private-key
         utility_images:
-          clonerefs: us-docker.pkg.dev/k8s-infra-prow/images/clonerefs:v20260811-cafa49460@sha256:b024d55113e195e69b66ef5b8973144d48cd1db11346dd1097e9af9294783bf2
-          initupload: us-docker.pkg.dev/k8s-infra-prow/images/initupload:v20260811-cafa49460@sha256:fa08b00d6a34a8ffd8e8a4285702b06bfa2b25ff115e07cd1cfe2851899b534d
-          entrypoint: us-docker.pkg.dev/k8s-infra-prow/images/entrypoint:v20260811-cafa49460@sha256:f6e41df39f5894fba72e2c66e5da8d5cbde0b45683995dfffb6031222397d1df
-          sidecar: us-docker.pkg.dev/k8s-infra-prow/images/sidecar:v20260811-cafa49460@sha256:d52d5dc7ae13272fe814e1ae8689d6236f6c2271987a2ca64b727590444b83d3
+          clonerefs: us-docker.pkg.dev/k8s-infra-prow/images/clonerefs:v20261207-855f66883@sha256:960fdc64de495a7071ee7f832279913d3fd325204a228d0ab4dd3669d8243839
+          initupload: us-docker.pkg.dev/k8s-infra-prow/images/initupload:v20261207-855f66883@sha256:4388cda4ef849109ccd8496263905d0b87dc655738c86dc666cb12492d031015
+          entrypoint: us-docker.pkg.dev/k8s-infra-prow/images/entrypoint:v20261207-855f66883@sha256:29b51af4f6f5cd60f39949bfbb5f6db65762860ee03460ac1e2d039e37a27982
+          sidecar: us-docker.pkg.dev/k8s-infra-prow/images/sidecar:v20261207-855f66883@sha256:796a8c0155b479b6a54ee59c8dc310f19bb2b246aa888b067dde85855fc51a70
         gcs_configuration:
           bucket: s3://falco-prow-logs
           path_strategy: explicit

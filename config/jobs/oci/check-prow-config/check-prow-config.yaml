@@ -8,7 +8,7 @@ periodics:
         base_ref: master
     spec:
       containers:
-        - image: us-docker.pkg.dev/k8s-infra-prow/images/checkconfig:v20260811-cafa49460@sha256:0ec431c5efcdee82117fa6d272497ed657fd2bce1b1620acd164e41212fde2f3
+        - image: us-docker.pkg.dev/k8s-infra-prow/images/checkconfig:v20261207-855f66883@sha256:c0d91caf2ed77d1e4456fed3fb1764b35ecc11aff42d3eadceab01a66f15c388
           command:
             - /ko-app/checkconfig
           args:

@@ -16,7 +16,7 @@ postsubmits:
           skip_submodules: true
       spec:
         containers:
-          - image: us-docker.pkg.dev/k8s-infra-prow/images/branchprotector:v20260811-cafa49460@sha256:3c0832ea1e8255f92a1edacd1aadf01f49a561debbc806746ed051163c556012
+          - image: us-docker.pkg.dev/k8s-infra-prow/images/branchprotector:v20261207-855f66883@sha256:1c8a4a1fe720f074ea9fe89d0c2931b70b35ca612d6cc9b1809c2789c92581ba
             command:
               - /ko-app/branchprotector
             args:
@@ -83,7 +83,7 @@ periodics:
     max_concurrency: 1
     spec:
       containers:
-        - image: us-docker.pkg.dev/k8s-infra-prow/images/branchprotector:v20260811-cafa49460@sha256:3c0832ea1e8255f92a1edacd1aadf01f49a561debbc806746ed051163c556012
+        - image: us-docker.pkg.dev/k8s-infra-prow/images/branchprotector:v20261207-855f66883@sha256:1c8a4a1fe720f074ea9fe89d0c2931b70b35ca612d6cc9b1809c2789c92581ba
           command:
             - /ko-app/branchprotector
           args:
