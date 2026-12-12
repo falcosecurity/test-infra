@@ -5,4 +5,4 @@ architecture: arm64
 output:
     module: output/11.0.0+driver/aarch64/falco_amazonlinux2023_6.1.96-102.177.amzn2023.aarch64_1.ko
 kernelurls:
-    - https://cdn.amazonlinux.com/al2023/core/guids/0d08b70774897c2bb6edd688009cb160ffc4e4afb06ced01555d6eee2ee221d7/aarch64/../../../../blobstore/0badb548b972f3d435cba16dd459fe2267421406998abc458e7e85a6b31258ef/kernel-devel-6.1.96-102.177.amzn2023.aarch64.rpm
+    - https://cdn.amazonlinux.com/al2023/core/guids/f0ef0ea18388b89a2b03f369d9b6e4afe38ee15cb78b18253bbeeee4e2739a31/aarch64/../../../../blobstore/0badb548b972f3d435cba16dd459fe2267421406998abc458e7e85a6b31258ef/kernel-devel-6.1.96-102.177.amzn2023.aarch64.rpm
