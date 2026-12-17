@@ -96,7 +96,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: horologium
-          image: us-docker.pkg.dev/k8s-infra-prow/images/horologium:v20260811-cafa49460@sha256:5e7dcaac31aaff2fabbc8dba7d69e9b9e0637c027765a0268dc507be46cf3b49
+          image: us-docker.pkg.dev/k8s-infra-prow/images/horologium:v20261214-b8e11f064@sha256:1bb44e96f965f34e3f04ab29f091b07bfdfa5973bcb23c13641b729c795f037e
           args:
             - --dry-run=false
             - --config-path=/etc/prow/config/config.yaml
