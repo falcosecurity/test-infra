@@ -75,7 +75,7 @@ spec:
         fsGroup: 65532
       containers:
         - name: status-reconciler
-          image: us-docker.pkg.dev/k8s-infra-prow/images/status-reconciler:v20260811-cafa49460@sha256:88afadbd272a6a9943c74f11adb05cdb53833d77ae74a91fc6ea2ceb6c0f7f43
+          image: us-docker.pkg.dev/k8s-infra-prow/images/status-reconciler:v20261214-b8e11f064@sha256:4faf4af0977a19d63cf529c41df65336efda3c4f904eefb7a4e00bea4a86a11e
           args:
             - --dry-run=false
             - --github-token-path=/etc/github/oauth

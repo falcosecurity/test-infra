@@ -168,7 +168,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: sinker
-          image: us-docker.pkg.dev/k8s-infra-prow/images/sinker:v20260811-cafa49460@sha256:67d02929ae25696a2168ce72ad4a191927b06d11ba835a90518c2bd30b11656a
+          image: us-docker.pkg.dev/k8s-infra-prow/images/sinker:v20261214-b8e11f064@sha256:9454a133ed73cc791b93d22966bcbb22ec1d8ae7e0d775867734f622c599e718
           imagePullPolicy: IfNotPresent
           args:
             - --dry-run=false
