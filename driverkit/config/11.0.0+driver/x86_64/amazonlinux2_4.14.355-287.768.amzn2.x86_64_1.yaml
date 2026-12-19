@@ -1,0 +1,8 @@
+kernelversion: "1"
+kernelrelease: 4.14.355-287.768.amzn2.x86_64
+target: amazonlinux2
+architecture: amd64
+output:
+    module: output/11.0.0+driver/x86_64/falco_amazonlinux2_4.14.355-287.768.amzn2.x86_64_1.ko
+kernelurls:
+    - http://amazonlinux.us-east-1.amazonaws.com/2/core/2.0/x86_64/2c0be10ee3d0c5384833c5e2d387699dde91c35a6688773b9c9ef858edad133a/../../../../../blobstore/0551356eec4bcc75ce565d31f89f7b045eacc60b8f7b30ca91c9016cfde95a31/kernel-devel-4.14.355-287.768.amzn2.x86_64.rpm

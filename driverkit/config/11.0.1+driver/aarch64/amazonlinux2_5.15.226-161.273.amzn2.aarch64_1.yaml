@@ -1,0 +1,8 @@
+kernelversion: "1"
+kernelrelease: 5.15.226-161.273.amzn2.aarch64
+target: amazonlinux2
+architecture: arm64
+output:
+    module: output/11.0.1+driver/aarch64/falco_amazonlinux2_5.15.226-161.273.amzn2.aarch64_1.ko
+kernelurls:
+    - http://amazonlinux.us-east-1.amazonaws.com/2/extras/kernel-5.15/stable/aarch64/49c84cde8f4723105ae4b784429e4b2b6fd82adadfc9dc1d34682a18063b27e8/../../../../../../blobstore/83835bb1f77bd57d5a573166ea5fd31f226563844425da28d63e6147849f3552/kernel-devel-5.15.226-161.273.amzn2.aarch64.rpm
