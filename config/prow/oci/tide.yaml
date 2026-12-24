@@ -100,7 +100,7 @@ spec:
         fsGroup: 65532
       containers:
         - name: tide
-          image: us-docker.pkg.dev/k8s-infra-prow/images/tide:v20260811-cafa49460@sha256:842e694f559ac984b3aa43d67b81560020d72dd32051c8facbaf07fbfda9b1e9
+          image: us-docker.pkg.dev/k8s-infra-prow/images/tide:v20261223-e1781e344@sha256:f272d5ed554415ab8ee95dda5250692b0b52afca60baa04084d31f394168cbff
           args:
             - --dry-run=false
             - --github-token-path=/etc/github/oauth

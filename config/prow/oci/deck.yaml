@@ -146,7 +146,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: deck
-          image: us-docker.pkg.dev/k8s-infra-prow/images/deck:v20260811-cafa49460@sha256:d3926335f02367fbb9a8bda575640a885ff5a0bce4e6679713241525eb1e923c
+          image: us-docker.pkg.dev/k8s-infra-prow/images/deck:v20261223-e1781e344@sha256:8c4d4f997e798b5cf0891546dda8473c722d63ae72e38cc7f8cc0a55562098de
           imagePullPolicy: IfNotPresent
           args:
             - --config-path=/etc/prow/config/config.yaml
