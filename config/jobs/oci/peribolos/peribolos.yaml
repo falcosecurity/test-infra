@@ -9,7 +9,7 @@ presubmits:
       run_if_changed: ^config/org.yaml$|^config/jobs/oci/peribolos/.*
       spec:
         containers:
-          - image: us-docker.pkg.dev/k8s-infra-prow/images/peribolos:v20260811-cafa49460@sha256:b86c98c82cf1d835b1ba37d134f62f4d2429156adfe050ec7718875e8e783c5d
+          - image: us-docker.pkg.dev/k8s-infra-prow/images/peribolos:v20261223-e1781e344@sha256:8872af300483b42476d70417c1fd556c1c8d21e547b2660a21d34e18ec029c90
             command:
               - /ko-app/peribolos
             args:
@@ -90,7 +90,7 @@ postsubmits:
           skip_submodules: true
       spec:
         containers:
-          - image: us-docker.pkg.dev/k8s-infra-prow/images/peribolos:v20260811-cafa49460@sha256:b86c98c82cf1d835b1ba37d134f62f4d2429156adfe050ec7718875e8e783c5d
+          - image: us-docker.pkg.dev/k8s-infra-prow/images/peribolos:v20261223-e1781e344@sha256:8872af300483b42476d70417c1fd556c1c8d21e547b2660a21d34e18ec029c90
             command:
               - /ko-app/peribolos
             args:
@@ -164,7 +164,7 @@ periodics:
         base_ref: master
     spec:
       containers:
-        - image: us-docker.pkg.dev/k8s-infra-prow/images/peribolos:v20260811-cafa49460@sha256:b86c98c82cf1d835b1ba37d134f62f4d2429156adfe050ec7718875e8e783c5d
+        - image: us-docker.pkg.dev/k8s-infra-prow/images/peribolos:v20261223-e1781e344@sha256:8872af300483b42476d70417c1fd556c1c8d21e547b2660a21d34e18ec029c90
           command:
             - /ko-app/peribolos
           args:

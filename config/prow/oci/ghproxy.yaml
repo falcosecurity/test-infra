@@ -79,7 +79,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: ghproxy
-          image: us-docker.pkg.dev/k8s-infra-prow/images/ghproxy:v20260811-cafa49460@sha256:e40113798952b457fcaab9fb9b8c19e95c71a93073bdf1710abc87d5bce91013
+          image: us-docker.pkg.dev/k8s-infra-prow/images/ghproxy:v20261223-e1781e344@sha256:580f6533b0909f1cc6f48b003ece3ae030055e0b8d25e2e0aea3d2d8cc5350d2
           imagePullPolicy: IfNotPresent
           args:
             - --cache-dir=/cache
