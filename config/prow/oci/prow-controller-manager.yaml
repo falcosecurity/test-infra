@@ -179,7 +179,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: prow-controller-manager
-          image: us-docker.pkg.dev/k8s-infra-prow/images/prow-controller-manager:v20260811-cafa49460@sha256:184a3aacdb93bc9864a1aa4133aebdb0ae5f02dd9a9c99c9ca34be2f5e48e6bc
+          image: us-docker.pkg.dev/k8s-infra-prow/images/prow-controller-manager:v20261230-39da4b279@sha256:d3b2f3bec5ec707f8040bac74b4e1fe26c9ab41f9b5d97820209e5aa352b9520
           imagePullPolicy: IfNotPresent
           args:
             - --dry-run=false

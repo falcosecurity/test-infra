@@ -113,7 +113,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: hook
-          image: us-docker.pkg.dev/k8s-infra-prow/images/hook:v20260811-cafa49460@sha256:58ef2ff23c0f5d76fa80b02a12cffbdce51c82b7ec888570e4b6b31110c93ccb
+          image: us-docker.pkg.dev/k8s-infra-prow/images/hook:v20261230-39da4b279@sha256:ad8361c1e2f579a57a01643d7608ff9cb906aaa1accfa9f3d1717c887fb1ac7f
           imagePullPolicy: IfNotPresent
           args:
             - --dry-run=false
