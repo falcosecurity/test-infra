@@ -25,6 +25,7 @@ SLSA_TAG = "slsa-framework/slsa-github-generator/.github/workflows/generator_gen
 METADATA_PATHS = {
     "falcosecurity/charts": {WORKFLOWS + "managed-charts.yml"},
     "falcosecurity/falco": {WORKFLOWS + "engine-version-weakcheck.yaml"},
+    SIDEKICK: {WORKFLOWS + "pr-title-2x.yml"},
     "falcosecurity/libs": {
         WORKFLOWS + "driver-api-version.yml",
         WORKFLOWS + "driver-schema-version.yml",
