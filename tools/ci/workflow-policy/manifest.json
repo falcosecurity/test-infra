@@ -1955,6 +1955,31 @@
           "permissions": {},
           "trigger_sha256": "9147993ce24bbd5a926e3c8d6bc61acdae421b791bac16048b74d1cadf888eb1"
         },
+        ".github/workflows/pr-title-2x.yml": {
+          "cache": {
+            "$workflow": {
+              "pull_request_target": "read"
+            }
+          },
+          "cache_opt_ins": {},
+          "events": [
+            "pull_request_target"
+          ],
+          "jobs": {
+            "maintain-title": {
+              "contents": "read",
+              "pull-requests": "write"
+            }
+          },
+          "metadata_sha256": "02fef2e727ba401a75e5ac98e568171c1eaf9975febe72d1e0bc327a8c2ba227",
+          "permissions": {},
+          "trigger_sha256": "622b5dfcbfd7354b3c8bf5dbf5367204a982f2016d22a8e3317b8aba3b0bd6bb",
+          "writes": {
+            "maintain-title": {
+              "pull-requests": "Add or remove the 2.x title marker when a pull request targets or leaves the 2.x branch."
+            }
+          }
+        },
         ".github/workflows/release.yml": {
           "cache": {
             "$workflow": {
