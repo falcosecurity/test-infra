@@ -150,7 +150,7 @@ func fetchXML(token string) {
 			continue
 		}
 		target = strings.Split(key, "_")[1]
-		kernel = strings.TrimSuffix(strings.TrimSuffix(strings.Split(key, "_")[2], ".o"), ".ko")
+		kernel = kernelRelease(key, arch)
 		switch filepath.Ext(key) {
 		case ".o":
 			kind = "ebpf"
@@ -184,6 +184,19 @@ func fetchXML(token string) {
 	if listBucket.IsTruncated == "true" {
 		fetchXML(listBucket.NextContinuationToken)
 	}
+}
+
+// kernelRelease returns the kernel release from a driver file name, that is
+// falco_<target>_<kernelrelease>_<kernelversion>.{ko,o}, where old drivers have no version.
+// Both the release (4.18.0-553.el8_10.x86_64) and the version (1_1.38.0 on minikube)
+// can contain underscores, so the release ends at the arch suffix when it has one,
+// and at the first underscore otherwise.
+func kernelRelease(key, arch string) string {
+	s := strings.SplitN(strings.TrimSuffix(key, filepath.Ext(key)), "_", 3)[2]
+	if release, _, ok := strings.Cut(s+"_", "."+arch+"_"); ok {
+		return release + "." + arch
+	}
+	return strings.Split(s, "_")[0]
 }
 
 func removeDuplicateStr(strSlice []string) []string {
