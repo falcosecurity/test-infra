@@ -1,0 +1,8 @@
+kernelversion: "1"
+kernelrelease: 6.1.193-244.422.amzn2023.x86_64
+target: amazonlinux2023
+architecture: amd64
+output:
+    module: output/11.0.1+driver/x86_64/falco_amazonlinux2023_6.1.193-244.422.amzn2023.x86_64_1.ko
+kernelurls:
+    - https://cdn.amazonlinux.com/al2023/core/guids/1440aede52946ab4a3801f6faee38c3a0f7e631e4a475c437a9668e9dd2bda76/x86_64/../../../../blobstore/7622a11f19fa0f83e3f7d92bf41abc4e56947381b6842d7a370f2d766a033053/kernel-devel-6.1.193-244.422.amzn2023.x86_64.rpm
